@@ -54,6 +54,10 @@ pub(crate) fn router() -> Router<AppState> {
             get(summary),
         )
         .route(
+            crate::sealed_protocol::sealed_str!("/peer-monitor/report"),
+            get(report),
+        )
+        .route(
             crate::sealed_protocol::sealed_str!("/peer-monitor/targets"),
             get(list_targets).post(create_target),
         )
@@ -108,6 +112,20 @@ struct ResolveCandidatePayload {
 #[derive(Debug, Deserialize)]
 struct ResolveLinkPayload {
     link: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PeerMonitorReportQuery {
+    #[serde(default)]
+    days: Option<String>,
+    #[serde(default)]
+    page: Option<u32>,
+    #[serde(default)]
+    page_size: Option<u16>,
+    #[serde(default)]
+    target_id: Option<i64>,
+    #[serde(default)]
+    event_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -335,6 +353,83 @@ async fn summary(
     Ok(Json(
         json!({ "targetCount": total, "activeCount": active, "changesToday": changes, "errorCount": abnormal }),
     ))
+}
+
+async fn report(
+    State(state): State<AppState>,
+    Extension(identity): Extension<RequestIdentity>,
+    Query(query): Query<PeerMonitorReportQuery>,
+) -> ApiResult {
+    let owner = owner(&state, &identity);
+    let days = match query.days.as_deref() {
+        Some("all") => None,
+        Some("90") | Some("90d") => Some(90_i64),
+        Some("30") | Some("30d") | None => Some(30_i64),
+        Some(_) => return Err(ResponseError::bad_request("days 仅支持 30、90 或 all")),
+    };
+    if let Some(target_id) = query.target_id {
+        load_target(&state, &owner, target_id).await?;
+    }
+    let now = unix_timestamp_seconds();
+    let report_days = days
+        .map(|value| json!(value))
+        .unwrap_or_else(|| json!("all"));
+    let range_start = days.map(|value| now - value as f64 * 86_400.0);
+    let previous_start = days.map(|value| now - value as f64 * 2.0 * 86_400.0);
+    let page = query.page.unwrap_or(1).max(1);
+    let page_size = query.page_size.unwrap_or(20).clamp(1, 100) as i64;
+    let offset = (page.saturating_sub(1) as i64).saturating_mul(page_size);
+    let target_id = query.target_id;
+    let event_type = query.event_type.unwrap_or_default().trim().to_string();
+    let pool = state.storage().xianyu();
+
+    let target_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_targets WHERE owner_username = ? AND (? IS NULL OR id = ?)")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_one(pool).await.map_err(ResponseError::internal)?;
+    let active_target_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_targets WHERE owner_username = ? AND enabled = 1 AND (? IS NULL OR id = ?)")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_one(pool).await.map_err(ResponseError::internal)?;
+    let tracked_since: f64 = sqlx::query_scalar("SELECT COALESCE(MIN(created_at), 0) FROM peer_monitor_targets WHERE owner_username = ? AND (? IS NULL OR id = ?)")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_one(pool).await.map_err(ResponseError::internal)?;
+
+    let all_time_changes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND (? IS NULL OR e.target_id = ?)")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_one(pool).await.map_err(ResponseError::internal)?;
+    let range_changes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND (? IS NULL OR e.created_at >= ?) AND (? IS NULL OR e.target_id = ?)")
+        .bind(&owner).bind(range_start).bind(range_start).bind(target_id).bind(target_id).fetch_one(pool).await.map_err(ResponseError::internal)?;
+    let previous_changes: i64 = if let (Some(start), Some(previous)) = (range_start, previous_start)
+    {
+        sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND e.created_at >= ? AND e.created_at < ? AND (? IS NULL OR e.target_id = ?)")
+            .bind(&owner).bind(previous).bind(start).bind(target_id).bind(target_id).fetch_one(pool).await.map_err(ResponseError::internal)?
+    } else {
+        0
+    };
+
+    let type_rows = sqlx::query("SELECT e.event_type, COUNT(*) AS event_count FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND (? IS NULL OR e.target_id = ?) GROUP BY e.event_type ORDER BY event_count DESC, e.event_type ASC")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_all(pool).await.map_err(ResponseError::internal)?;
+    let type_breakdown = type_rows.iter().map(|row| json!({"type": text(row, "event_type"), "count": row.try_get::<i64, _>("event_count").unwrap_or_default()})).collect::<Vec<_>>();
+    let trend_group = if days.is_none() { "%Y-%m" } else { "%Y-%m-%d" };
+    let trend_rows = sqlx::query("SELECT strftime(?, e.created_at, 'unixepoch') AS bucket, COUNT(*) AS event_count FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND (? IS NULL OR e.created_at >= ?) AND (? IS NULL OR e.target_id = ?) GROUP BY bucket ORDER BY bucket ASC")
+        .bind(trend_group).bind(&owner).bind(range_start).bind(range_start).bind(target_id).bind(target_id).fetch_all(pool).await.map_err(ResponseError::internal)?;
+    let trend = trend_rows.iter().map(|row| json!({"period": text(row, "bucket"), "count": row.try_get::<i64, _>("event_count").unwrap_or_default()})).collect::<Vec<_>>();
+
+    let account_rows = sqlx::query("SELECT t.id AS target_id, t.seller_id, t.seller_name, COUNT(e.id) AS event_count, MAX(e.created_at) AS last_event_at FROM peer_monitor_targets t LEFT JOIN peer_monitor_events e ON e.target_id = t.id AND e.event_type NOT IN ('baseline', 'refresh') WHERE t.owner_username = ? AND (? IS NULL OR t.id = ?) GROUP BY t.id ORDER BY event_count DESC, last_event_at DESC LIMIT 10")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_all(pool).await.map_err(ResponseError::internal)?;
+    let account_ranking = account_rows.iter().map(|row| json!({"targetId": row.try_get::<i64, _>("target_id").unwrap_or_default(), "sellerId": text(row, "seller_id"), "sellerName": text(row, "seller_name"), "eventCount": row.try_get::<i64, _>("event_count").unwrap_or_default(), "lastEventAt": row.try_get::<Option<f64>, _>("last_event_at").ok().flatten()})).collect::<Vec<_>>();
+    let item_rows = sqlx::query("SELECT e.target_id, e.entity_id, MAX(NULLIF(i.title, '')) AS item_title, COUNT(*) AS event_count, MAX(e.created_at) AS last_event_at FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id LEFT JOIN peer_monitor_item_snapshots i ON i.target_id = e.target_id AND i.item_id = e.entity_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND e.entity_type LIKE '%item%' AND e.entity_id != '' AND (? IS NULL OR e.target_id = ?) GROUP BY e.target_id, e.entity_id ORDER BY event_count DESC, last_event_at DESC LIMIT 10")
+        .bind(&owner).bind(target_id).bind(target_id).fetch_all(pool).await.map_err(ResponseError::internal)?;
+    let item_ranking = item_rows.iter().map(|row| json!({"targetId": row.try_get::<i64, _>("target_id").unwrap_or_default(), "itemId": text(row, "entity_id"), "title": text(row, "item_title"), "eventCount": row.try_get::<i64, _>("event_count").unwrap_or_default(), "lastEventAt": number(row, "last_event_at")})).collect::<Vec<_>>();
+
+    let filtered_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND (? IS NULL OR e.created_at >= ?) AND (? IS NULL OR e.target_id = ?) AND (? = '' OR e.event_type = ?)")
+        .bind(&owner).bind(range_start).bind(range_start).bind(target_id).bind(target_id).bind(&event_type).bind(&event_type).fetch_one(pool).await.map_err(ResponseError::internal)?;
+    let events = sqlx::query("SELECT e.id, e.target_id, t.seller_name, t.seller_id, e.event_type, e.title, e.summary, e.entity_type, e.entity_id, e.previous_json, e.current_json, e.created_at FROM peer_monitor_events e JOIN peer_monitor_targets t ON t.id = e.target_id WHERE t.owner_username = ? AND e.event_type NOT IN ('baseline', 'refresh') AND (? IS NULL OR e.created_at >= ?) AND (? IS NULL OR e.target_id = ?) AND (? = '' OR e.event_type = ?) ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?")
+        .bind(&owner).bind(range_start).bind(range_start).bind(target_id).bind(target_id).bind(&event_type).bind(&event_type).bind(page_size).bind(offset).fetch_all(pool).await.map_err(ResponseError::internal)?;
+    let event_values = events.iter().map(|row| json!({"id": row.try_get::<i64, _>("id").unwrap_or_default(), "targetId": row.try_get::<i64, _>("target_id").unwrap_or_default(), "sellerId": text(row, "seller_id"), "sellerName": text(row, "seller_name"), "type": text(row, "event_type"), "title": text(row, "title"), "summary": text(row, "summary"), "entityType": text(row, "entity_type"), "entityId": text(row, "entity_id"), "previous": json_text(row, "previous_json"), "current": json_text(row, "current_json"), "createdAt": number(row, "created_at")})).collect::<Vec<_>>();
+
+    Ok(Json(json!({
+        "scope": {"days": report_days, "trackedSince": tracked_since, "generatedAt": now, "timezone": "UTC"},
+        "summary": {"targetCount": target_count, "activeTargetCount": active_target_count, "allTimeChanges": all_time_changes, "rangeChanges": range_changes, "previousRangeChanges": previous_changes, "trackedDays": if tracked_since > 0.0 { ((now - tracked_since) / 86_400.0).ceil() as i64 } else { 0 }},
+        "typeBreakdown": type_breakdown, "trend": trend, "accountRanking": account_ranking, "itemRanking": item_ranking,
+        "events": event_values,
+        "pagination": {"page": page, "pageSize": page_size, "total": filtered_total, "totalPages": (filtered_total + page_size - 1) / page_size}
+    })))
 }
 
 async fn create_target(

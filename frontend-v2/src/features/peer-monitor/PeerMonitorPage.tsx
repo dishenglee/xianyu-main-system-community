@@ -4,6 +4,7 @@ import { Activity, AlertCircle, ChevronRight, Pause, Play, RefreshCw, Search, Us
 import { listPeerMonitorTargets, refreshPeerMonitorTarget, updatePeerMonitorTarget } from '../../api/peerMonitor'
 import { EmptyState } from '../../components/EmptyState'
 import { SafeRemoteImage } from '../messages/SafeRemoteImage'
+import { PeerMonitorReport } from './PeerMonitorReport'
 import { PeerMonitorTabs } from './PeerMonitorTabs'
 import { formatTime, listFromResponse, statusMeta, valueOf, type PeerRecord } from './peerMonitorUtils'
 
@@ -21,6 +22,7 @@ export default function PeerMonitorPage() {
     <section className="surface-card rounded-2xl px-4 py-4 md:px-5"><h1 className="text-[18px] font-semibold" style={{ color: 'var(--text-main)' }}>同行账号监控</h1></section>
     <LinkImport value={linkInput} onChange={setLinkInput} onImport={() => navigate(`/peer-monitor/import?link=${encodeURIComponent(linkInput.trim())}`)} onSearch={() => navigate('/peer-monitor/search')} onReload={() => void load()} loading={loading} />
     <section className="grid grid-cols-3 gap-2 md:gap-3">{summaryCards.map(([Icon, value, label]) => <div key={label} className="surface-card rounded-xl p-3 md:p-4"><Icon className="w-4 h-4 mb-3" style={{ color: 'var(--primary)' }} /><div className="text-[20px] font-semibold" style={{ color: 'var(--text-main)' }}>{value}</div><div className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>{label}</div></div>)}</section>
+    <PeerMonitorReport targets={targets.map(target => ({ id: String(valueOf(target, 'id', 'targetId')), name: String(valueOf(target, 'sellerNick', 'sellerName') || '未命名同行账号') }))} />
     {error ? <div className="rounded-xl px-3 py-2 text-[12px] flex gap-2" style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger-text)' }}><AlertCircle className="w-4 h-4 shrink-0" />{error}</div> : null}
     {loading ? <div className="py-20 text-center text-[13px]" style={{ color: 'var(--text-secondary)' }}><RefreshCw className="w-4 h-4 animate-spin inline mr-2" />加载监控数据…</div> : !targets.length ? <EmptyState icon={Users} title="还没有监控同行账号" description="可搜索商品或导入同行主页链接，再把同行账号加入监控。" action={<Link to="/peer-monitor/search" className="btn-primary px-4 py-2 text-[12px]">搜索商品</Link>} /> : <section className="surface-card rounded-2xl overflow-hidden"><div className="hidden md:grid grid-cols-[minmax(210px,1.3fr)_100px_110px_130px_150px_170px] gap-3 px-5 py-3 border-b text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}><span>同行账号</span><span>公开宝贝</span><span>今日变化</span><span>监控状态</span><span>最近成功采集</span><span>操作</span></div><div>{targets.map(target => <TargetRow key={String(valueOf(target, 'id', 'targetId'))} target={target} busy={busyId === String(valueOf(target, 'id', 'targetId'))} onRecord={recordRequest} onToggle={toggle} onOpen={id => navigate(`/peer-monitor/targets/${encodeURIComponent(id)}`)} />)}</div></section>}
   </div></div>

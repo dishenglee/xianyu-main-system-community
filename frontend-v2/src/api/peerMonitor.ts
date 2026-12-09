@@ -31,12 +31,33 @@ export type PeerMonitorTargetDetail = PeerMonitorTarget & {
   refreshHistory?: Array<Record<string, unknown>>
 }
 
+export type PeerMonitorReportDays = 30 | 90 | 'all'
+
+export type PeerMonitorReport = {
+  scope: { days: PeerMonitorReportDays; trackedSince: number | null; generatedAt: number; timezone: string }
+  summary: { targetCount: number; activeTargetCount: number; allTimeChanges: number; rangeChanges: number; previousRangeChanges: number; trackedDays: number }
+  typeBreakdown: Array<{ type: string; count: number }>
+  trend: Array<{ period: string; count: number }>
+  accountRanking: Array<{ targetId: number; sellerId: string; sellerName: string; eventCount: number; lastEventAt: number | null }>
+  itemRanking: Array<{ targetId: number; itemId: string; title: string; eventCount: number; lastEventAt: number | null }>
+  events: Array<{ id: string; targetId: number; sellerId: string; sellerName: string; type: string; title: string; summary: string; entityType: string; entityId: string; previous: unknown; current: unknown; createdAt: number }>
+  pagination: { page: number; pageSize: number; total: number; totalPages: number }
+}
+
+export type PeerMonitorReportQuery = { days: PeerMonitorReportDays; page: number; pageSize: number; targetId?: number; eventType?: string }
+
 /**
  * Peer monitor API contract. The backend owns target identity resolution and
  * snapshot comparisons; callers only pass the originating account/item facts.
  */
 export const listPeerMonitorTargets = () => request<PeerMonitorTarget[] | { targets?: PeerMonitorTarget[]; data?: PeerMonitorTarget[] }>('GET', '/api/peer-monitor/targets')
 export const getPeerMonitorTarget = (targetId: string) => request<PeerMonitorTargetDetail>('GET', `/api/peer-monitor/targets/${encodeURIComponent(targetId)}`)
+export const getPeerMonitorReport = (query: PeerMonitorReportQuery) => {
+  const params = new URLSearchParams({ days: String(query.days), page: String(query.page), page_size: String(query.pageSize) })
+  if (query.targetId !== undefined) params.set('target_id', String(query.targetId))
+  if (query.eventType) params.set('event_type', query.eventType)
+  return request<PeerMonitorReport>('GET', `/api/peer-monitor/report?${params.toString()}`)
+}
 export const refreshPeerMonitorTarget = (targetId: string) => request('POST', `/api/peer-monitor/targets/${encodeURIComponent(targetId)}/refresh`)
 export const updatePeerMonitorTarget = (targetId: string, payload: { status: 'active' | 'paused' }) => request('PATCH', `/api/peer-monitor/targets/${encodeURIComponent(targetId)}`, payload)
 export const getPeerMonitorCandidate = (payload: { sourceUid: string; itemId: string; sourceItem?: Record<string, unknown> | null }) => request<Record<string, unknown>>('POST', '/api/peer-monitor/candidates/resolve', {
