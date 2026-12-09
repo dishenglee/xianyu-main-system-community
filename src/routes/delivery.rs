@@ -163,6 +163,11 @@ async fn create_configuration(
             "只能为在售且有库存的商品创建自动发货配置",
         ));
     }
+    input.auto_relist_quantity = if input.auto_relist_enabled {
+        product.quantity.unwrap_or(0)
+    } else {
+        0
+    };
     if input.pool_tags.is_empty()
         && input.fixed_pool_tags.is_empty()
         && input.fixed_message.is_empty()
@@ -218,6 +223,20 @@ async fn update_configuration(
     let product = load_product(&state, &current.uid, &current.item_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "配置商品不存在"))?;
+    if input.auto_relist_enabled == Some(true) {
+        let quantity = if product.online {
+            product.quantity.unwrap_or(0)
+        } else {
+            current.auto_relist_quantity
+        };
+        if quantity <= 0 {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "请在商品仍有库存时启用售罄自动重新上架",
+            ));
+        }
+        input.auto_relist_quantity = Some(quantity);
+    }
     if !product.online || product.quantity.unwrap_or(0) <= 0 {
         let changes_content = input.fixed_message.is_some()
             || input.one_time_enabled.is_some()
@@ -525,6 +544,11 @@ fn configuration_from_parts(
         pool_tag: record.pool_tag,
         pool_tags: record.pool_tags,
         fixed_pool_tags: record.fixed_pool_tags,
+        item_aliases: record.item_aliases,
+        auto_relist_enabled: record.auto_relist_enabled,
+        auto_relist_quantity: record.auto_relist_quantity,
+        auto_relist_last_attempt_at: record.auto_relist_last_attempt_at,
+        auto_relist_last_error: record.auto_relist_last_error,
         available_card_count,
         product,
         pending_order_mismatches: Vec::new(),

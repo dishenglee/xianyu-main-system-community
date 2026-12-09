@@ -1,10 +1,10 @@
 use axum::{
+    Json as ResponseJson, Router,
     extract::{Extension, Json, Query, State},
     routing::{get, post},
-    Json as ResponseJson, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
     models::auth::RequestIdentity,
@@ -890,6 +890,220 @@ pub(crate) async fn run_coin_promotion_create_action(
     )
     .await
     .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn run_coin_promotion_schedule_action(
+    state: &AppState,
+    uid: &str,
+    mut params: Map<String, Value>,
+) -> Result<Value, String> {
+    let sync = super::sync_items_to_db(state, uid)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !sync.ok {
+        return Err(format!("刷新在售商品失败：{}", sync.detail));
+    }
+
+    let items =
+        super::items_sync::query_items_by_uid(state.storage().xianyu(), uid, "ON_SALE", 500, 0)
+            .await
+            .map_err(|error| error.to_string())?;
+    let promotion_page = fetch_coin_promotion_page(state, uid).await?;
+    let active_item_ids = active_coin_promotion_item_ids(&promotion_page);
+    let next_item = items.into_iter().find_map(|item| {
+        let item_id = item
+            .get("item_id")
+            .or_else(|| item.get("itemId"))
+            .and_then(value_text)
+            .unwrap_or_default();
+        (!item_id.is_empty() && !active_item_ids.contains(&item_id)).then_some(item_id)
+    });
+
+    let Some(item_id) = next_item else {
+        return Ok(json!({
+            "ret": ["SUCCESS::当前无可推广商品，跳过本次"],
+            "data": { "success": true, "waiting": true, "skipped": true }
+        }));
+    };
+
+    let configured_promotion_num = params
+        .get("promotionNum")
+        .and_then(value_text)
+        .filter(|value| !value.trim().is_empty());
+    let configured_cost = params
+        .get("costCoinNum")
+        .and_then(value_i64)
+        .filter(|value| *value > 0);
+    if configured_promotion_num.is_none() || configured_cost.is_none() {
+        let view = fetch_promotion_view_for_create(state, uid, &item_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some((promotion_num, cost_coin_num)) = default_promotion_package(&view) else {
+            return Ok(local_failure(LOCAL_PROMOTION_PACKAGE_NOT_FOUND_RET));
+        };
+        params.insert("promotionNum".to_string(), Value::String(promotion_num));
+        params.insert("costCoinNum".to_string(), Value::from(cost_coin_num));
+        params.insert(
+            "expectedCostCoinNum".to_string(),
+            Value::from(cost_coin_num),
+        );
+    }
+
+    let cost_coin_num = params
+        .get("costCoinNum")
+        .cloned()
+        .unwrap_or_else(|| json!(0));
+    let result = run_coin_promotion_create_action(
+        state,
+        uid,
+        &item_id,
+        cost_coin_num,
+        std::mem::take(&mut params),
+    )
+    .await?;
+
+    if !ret_success(&result) && is_insufficient_coin_result(&result) {
+        return Ok(json!({
+            "ret": ["SUCCESS::闲鱼币不足，已跳过本次"],
+            "data": {
+                "success": true,
+                "skipped": true,
+                "reason": "insufficient_coin",
+                "itemId": item_id
+            }
+        }));
+    }
+    Ok(result)
+}
+
+fn default_promotion_package(payload: &Value) -> Option<(String, i64)> {
+    let data = payload.get("data")?;
+    let mut packages = Vec::new();
+    if let Some(price_map) = data.get("promotionPriceMap").and_then(Value::as_object) {
+        for (promotion_num, value) in price_map {
+            if let Some(cost) = value.as_object().and_then(package_cost_from_object) {
+                packages.push((promotion_num.clone(), cost));
+            }
+        }
+    }
+    for key in ["packageList", "promotionPackageList", "cardList"] {
+        if let Some(values) = data.get(key).and_then(Value::as_array) {
+            for value in values {
+                let Some(object) = value.as_object() else {
+                    continue;
+                };
+                let promotion_num = first_text(object, &["promotionNum", "num", "id"]);
+                if let Some(cost) = package_cost_from_object(object) {
+                    if !promotion_num.is_empty() {
+                        packages.push((promotion_num, cost));
+                    }
+                }
+            }
+        }
+    }
+    packages.into_iter().min_by_key(|(_, cost)| *cost)
+}
+
+async fn fetch_coin_promotion_page(state: &AppState, uid: &str) -> Result<Value, String> {
+    let mut params = Map::new();
+    params.insert("pageNumber".to_string(), Value::from(1));
+    params.insert("pageSize".to_string(), Value::from(100));
+    let data = coin_data_with_location(state, uid, params, |_| {}).await;
+    successful_upstream_h5_request(
+        state,
+        uid,
+        crate::sealed_protocol::sealed_str!("mtop.taobao.idle.coin.promotion.page"),
+        "1.0",
+        data,
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
+fn active_coin_promotion_item_ids(payload: &Value) -> std::collections::HashSet<String> {
+    fn walk(node: &Value, ids: &mut std::collections::HashSet<String>, now: i64) {
+        match node {
+            Value::Array(items) => items.iter().for_each(|item| walk(item, ids, now)),
+            Value::Object(record) => {
+                let item_id = record
+                    .get("itemId")
+                    .or_else(|| record.get("item_id"))
+                    .or_else(|| record.get("itemDTO").and_then(|item| item.get("itemId")))
+                    .or_else(|| record.get("itemVO").and_then(|item| item.get("itemId")))
+                    .or_else(|| record.get("detail").and_then(|item| item.get("itemId")))
+                    .and_then(value_text)
+                    .unwrap_or_default();
+                if !item_id.is_empty() && coin_promotion_record_active(node, now) {
+                    ids.insert(item_id);
+                }
+                record.values().for_each(|child| walk(child, ids, now));
+            }
+            _ => {}
+        }
+    }
+    let mut ids = std::collections::HashSet::new();
+    walk(payload, &mut ids, super::unix_seconds_now() as i64);
+    ids
+}
+
+fn coin_promotion_record_active(record: &Value, now: i64) -> bool {
+    let mut end_time = None;
+    let mut status = String::new();
+    for key in [
+        "promotionDTO",
+        "promotionInfo",
+        "promotionDetailVO",
+        "detail",
+    ] {
+        if let Some(nested) = record.get(key) {
+            if end_time.is_none() {
+                end_time = nested.get("endTime").and_then(value_i64);
+            }
+            if status.is_empty() {
+                status = nested
+                    .get("statusDescTitle")
+                    .or_else(|| nested.get("statusDesc"))
+                    .or_else(|| nested.get("status"))
+                    .and_then(value_text)
+                    .unwrap_or_default();
+            }
+        }
+    }
+    end_time = end_time.or_else(|| record.get("endTime").and_then(value_i64));
+    if let Some(end_time) = end_time {
+        let end_time = if end_time > 10_000_000_000 {
+            end_time / 1000
+        } else {
+            end_time
+        };
+        return end_time > now;
+    }
+    if status.is_empty() {
+        status = record
+            .get("statusDescTitle")
+            .or_else(|| record.get("statusDesc"))
+            .or_else(|| record.get("status"))
+            .and_then(value_text)
+            .unwrap_or_default();
+    }
+    let status = status.to_ascii_lowercase();
+    ["推广中", "进行中", "执行中", "active", "running", "ongoing"]
+        .iter()
+        .any(|marker| status.contains(marker))
+}
+
+fn is_insufficient_coin_result(payload: &Value) -> bool {
+    let text = payload.to_string().to_ascii_lowercase();
+    [
+        "闲鱼币不足",
+        "金币不足",
+        "余额不足",
+        "insufficient coin",
+        "coin not enough",
+    ]
+    .iter()
+    .any(|marker| text.contains(&marker.to_ascii_lowercase()))
 }
 
 async fn fetch_promotion_view_for_create(

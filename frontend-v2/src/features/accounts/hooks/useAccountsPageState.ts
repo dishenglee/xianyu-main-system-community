@@ -567,7 +567,7 @@ export function useAccountsPageState() {
     try {
       const r: any = await refreshAllAccounts()
       if (!isAuthCurrent(requestToken)) return
-      await loadAccounts()
+      await loadAccounts({ force: true })
       emitAccountsSynced({ source: 'accounts-refresh-all' })
       const ok = r?.ok_count ?? 0
       const fail = r?.fail_count ?? 0
@@ -822,7 +822,7 @@ export function useAccountsPageState() {
     try {
       const r: any = await refreshAccount(uid)
       if (!isAuthCurrent(requestToken)) return
-      await loadAccounts()
+      await loadAccounts({ force: true })
       emitAccountsSynced({ uid, source: 'accounts-refresh-one' })
       const probe = r?.probe
       if (probe && probe.ok === false) {

@@ -218,6 +218,10 @@ pub struct SaveDeliveryConfigurationRequest {
     pub cards: Vec<String>,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub auto_relist_enabled: bool,
+    #[serde(default)]
+    pub auto_relist_quantity: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -234,6 +238,8 @@ pub struct UpdateDeliveryConfigurationRequest {
     #[serde(default)]
     pub cards: Vec<String>,
     pub enabled: Option<bool>,
+    pub auto_relist_enabled: Option<bool>,
+    pub auto_relist_quantity: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -258,6 +264,12 @@ pub struct DeliveryConfigurationRecord {
     pub pool_tag: String,
     pub pool_tags: Vec<String>,
     pub fixed_pool_tags: Vec<String>,
+    #[serde(default)]
+    pub item_aliases: Vec<String>,
+    pub auto_relist_enabled: bool,
+    pub auto_relist_quantity: i64,
+    pub auto_relist_last_attempt_at: i64,
+    pub auto_relist_last_error: String,
     pub created_at: i64,
 }
 
@@ -286,6 +298,11 @@ pub struct DeliveryConfiguration {
     pub pool_tag: String,
     pub pool_tags: Vec<String>,
     pub fixed_pool_tags: Vec<String>,
+    pub item_aliases: Vec<String>,
+    pub auto_relist_enabled: bool,
+    pub auto_relist_quantity: i64,
+    pub auto_relist_last_attempt_at: i64,
+    pub auto_relist_last_error: String,
     pub available_card_count: i64,
     pub product: DeliveryProduct,
     /// 待发货订单的商品没有任何启用自动发货配置时，会附在该账号的

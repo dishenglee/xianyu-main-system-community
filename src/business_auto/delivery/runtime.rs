@@ -491,12 +491,12 @@ async fn refresh_configured_product_stock(
     configurations: &[crate::models::delivery::DeliveryConfigurationRecord],
     reason: &str,
 ) {
-    let item_ids = configurations
-        .iter()
-        .map(|configuration| configuration.item_id.trim())
-        .filter(|item_id| !item_id.is_empty())
-        .collect::<std::collections::HashSet<_>>();
-    for item_id in item_ids {
+    let mut refreshed_item_ids = std::collections::HashSet::new();
+    for configuration in configurations {
+        let item_id = configuration.item_id.trim();
+        if item_id.is_empty() || !refreshed_item_ids.insert(item_id.to_string()) {
+            continue;
+        }
         let key = (uid.to_string(), item_id.to_string());
         let should_refresh = {
             let mut refreshed_at = PRODUCT_STOCK_REFRESHED_AT.lock().await;
@@ -517,29 +517,109 @@ async fn refresh_configured_product_stock(
                 true
             }
         };
-        if !should_refresh {
+        let mut refreshed_quantity = None;
+        if should_refresh {
+            match refresh_item_quantity_with_edit_fallback(state, uid, item_id).await {
+                Ok(quantity) => {
+                    refreshed_quantity = quantity;
+                    PRODUCT_STOCK_REFRESHED_AT.lock().await.insert(
+                        key,
+                        StockRefreshAttempt {
+                            attempted_at: Instant::now(),
+                            retry_after: CONFIGURED_PRODUCT_STOCK_REFRESH_INTERVAL,
+                        },
+                    );
+                }
+                Err(error) => tracing::warn!(
+                    target: "auto_delivery",
+                    uid,
+                    item_id,
+                    reason,
+                    error = ?error,
+                    "自动发货后台刷新配置商品库存失败"
+                ),
+            }
+        }
+
+        if !configuration.auto_relist_enabled || configuration.auto_relist_quantity <= 0 {
             continue;
         }
-        match refresh_item_quantity_with_edit_fallback(state, uid, item_id).await {
-            Ok(_) => {
-                PRODUCT_STOCK_REFRESHED_AT.lock().await.insert(
-                    key,
-                    StockRefreshAttempt {
-                        attempted_at: Instant::now(),
-                        retry_after: CONFIGURED_PRODUCT_STOCK_REFRESH_INTERVAL,
-                    },
-                );
+        if refreshed_quantity == Some(0) {
+            if let Err(error) = crate::routes::market::sync_items_to_db(state, uid).await {
+                tracing::warn!(target: "auto_delivery", uid, item_id, error = %error, "售罄后刷新商品状态失败，跳过自动重上架");
+                continue;
             }
-            Err(error) => tracing::warn!(
-                target: "auto_delivery",
-                uid,
-                item_id,
-                reason,
-                error = ?error,
-                "自动发货后台刷新配置商品库存失败"
+        }
+        let item = sqlx::query(
+            "SELECT status, online FROM account_items WHERE uid = ? AND item_id = ? LIMIT 1",
+        )
+        .bind(uid)
+        .bind(item_id)
+        .fetch_optional(state.storage().xianyu())
+        .await;
+        let is_sold_out = match item {
+            Ok(Some(row)) => is_auto_relist_eligible(
+                &row.try_get::<String, _>("status").unwrap_or_default(),
+                row.try_get::<i64, _>("online").unwrap_or(1),
             ),
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(target: "auto_delivery", uid, item_id, error = %error, "读取商品售出状态失败，跳过自动重上架");
+                false
+            }
+        };
+        if !is_sold_out {
+            continue;
+        }
+        match state
+            .storage()
+            .claim_delivery_auto_relist_attempt(configuration.id, unix_millis_now(), 10 * 60 * 1000)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(target: "auto_delivery", uid, item_id, error = %error, "申领自动重上架任务失败");
+                continue;
+            }
+        }
+        match crate::routes::market::items_open::run_item_open_action_with_quantity(
+            state,
+            uid,
+            item_id,
+            Some(configuration.auto_relist_quantity),
+            serde_json::Value::Null,
+        )
+        .await
+        {
+            Ok(result)
+                if result
+                    .get("ret")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|ret| ret.first())
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|ret| ret.starts_with("SUCCESS::")) => {}
+            Ok(result) => {
+                let message = result.to_string();
+                let _ = state
+                    .storage()
+                    .record_delivery_auto_relist_error(configuration.id, &message)
+                    .await;
+                tracing::warn!(target: "auto_delivery", uid, item_id, result = %message, "闲鱼未确认自动重上架成功");
+            }
+            Err(error) => {
+                let _ = state
+                    .storage()
+                    .record_delivery_auto_relist_error(configuration.id, &error)
+                    .await;
+                tracing::warn!(target: "auto_delivery", uid, item_id, error = %error, "自动重上架请求失败");
+            }
         }
     }
+}
+
+fn is_auto_relist_eligible(status: &str, online: i64) -> bool {
+    status.eq_ignore_ascii_case("SOLD_OUT") && online == 0
 }
 
 fn should_sync_orders_before_scan(reason: &str) -> bool {
@@ -757,7 +837,7 @@ fn classify_order_confirmation(status: &str, status_text: &str) -> OrderConfirma
 
 #[cfg(test)]
 mod tests {
-    use super::should_sync_orders_before_scan;
+    use super::{is_auto_relist_eligible, should_sync_orders_before_scan};
 
     #[test]
     fn configured_delivery_scans_refresh_orders_without_waiting_for_payment_message() {
@@ -766,6 +846,14 @@ mod tests {
         assert!(should_sync_orders_before_scan("paid_message"));
         assert!(should_sync_orders_before_scan("sale_notification"));
         assert!(!should_sync_orders_before_scan("card_pool_changed"));
+    }
+
+    #[test]
+    fn auto_relist_only_runs_for_explicitly_sold_out_offline_items() {
+        assert!(is_auto_relist_eligible("SOLD_OUT", 0));
+        assert!(!is_auto_relist_eligible("OFF_SHELF", 0));
+        assert!(!is_auto_relist_eligible("ON_SALE", 1));
+        assert!(!is_auto_relist_eligible("SOLD_OUT", 1));
     }
 }
 

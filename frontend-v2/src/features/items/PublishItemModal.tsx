@@ -18,6 +18,7 @@ import {
   pickPreferredPublishAccount, resolveSimpleItemFlag,
 } from './publishUtils'
 import { filterBusinessAccounts } from '../../utils/accountAccess'
+import { MultiSkuCapabilityBadge } from './MultiSkuCapabilityBadge'
 import { emitActionFailure, emitActionLog, emitActionStarted, emitActionSuccess } from '../../bootstrap/actionLogging'
 export { publishCheckMessage, isPublishAllowed } from './publishUtils'
 
@@ -728,8 +729,11 @@ export function PublishItemModal({ accounts, onClose, onBatchPublish, notify = (
                         disabled={disabled}
                         className="accent-[var(--primary)] shrink-0"
                       />
-                      <span className="text-[12px] truncate flex-1 min-w-0" style={{ color: checked ? 'var(--primary)' : 'var(--text-main)' }}>
-                        {a.nick || a.uid}
+                      <span className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className="truncate text-[12px]" style={{ color: checked ? 'var(--primary)' : 'var(--text-main)' }}>
+                          {a.nick || a.uid}
+                        </span>
+                        <MultiSkuCapabilityBadge supportMultiSku={a.supportMultiSku} />
                       </span>
                       {isPrimary ? (
                         <span className="text-[10px] px-1.5 py-[1px] rounded-[4px] shrink-0" style={{ background: 'var(--primary)', color: 'var(--liquid-highlight)' }}>主</span>

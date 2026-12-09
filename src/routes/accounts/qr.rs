@@ -18,16 +18,13 @@ use reqwest::{
     header::{COOKIE, SET_COOKIE, USER_AGENT},
     Client, Url,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256, Sha512};
 use tracing::warn;
 
 use crate::{
-    control_plane_auth::random_nonce_hex,
-    models::auth::RequestIdentity,
-    protocol_catalog::opcodes,
-    routes::tenant::has_unscoped_legacy_access,
-    state::AppState,
+    control_plane_auth::random_nonce_hex, models::auth::RequestIdentity, protocol_catalog::opcodes,
+    routes::tenant::has_unscoped_legacy_access, state::AppState,
 };
 
 use super::{
@@ -746,11 +743,19 @@ async fn upsert_account_from_qr(
             .unwrap_or_else(|| uid.clone());
     }
     let now = unix_seconds_now();
-    let extra = if avatar.is_empty() {
-        json!({})
-    } else {
-        json!({ "avatar": avatar })
-    };
+    let existing_extra: Option<String> =
+        sqlx::query_scalar("SELECT extra FROM accounts WHERE uid = ? LIMIT 1")
+            .bind(&uid)
+            .fetch_optional(state.storage().accounts())
+            .await
+            .map_err(|error| error.to_string())?;
+    let mut extra: Map<String, Value> = existing_extra
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default();
+    if !avatar.is_empty() {
+        extra.insert("avatar".to_string(), Value::String(avatar));
+    }
     match claim_binding(state, &session.license_auth_token, &uid, &nick).await {
         Ok(()) => {}
         Err(ClaimBindingError::OwnerConflict(message)) => {
@@ -822,6 +827,22 @@ async fn upsert_account_from_qr(
         return Err(QrImportError::OwnerConflict(
             OWNER_CONFLICT_MESSAGE.to_string(),
         ));
+    }
+    if !mocked_passport {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::sync_multi_sku_capability(state, &uid),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                warn!(account_uid = %uid, error = %error, "failed to fetch multi-inventory capability after QR login");
+            }
+            Err(_) => {
+                warn!(account_uid = %uid, "multi-inventory capability request timed out after QR login");
+            }
+        }
     }
     session.account_uid = uid;
     session.account_nick = nick;

@@ -854,6 +854,27 @@ async fn refresh_account(
         None
     };
 
+    let support_multi_sku = if outcome.ok {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            sync_multi_sku_capability(&state, &uid),
+        )
+        .await
+        {
+            Ok(Ok(supported)) => Some(supported),
+            Ok(Err(error)) => {
+                tracing::warn!(uid = %uid, error = %error, "failed to refresh account multi-inventory capability");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(uid = %uid, "account multi-inventory capability refresh timed out");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let (probe_ok, probe_kind, probe_ret, probe_steps) = match &probe {
         Some(p) => (
             p.ok,
@@ -913,6 +934,7 @@ async fn refresh_account(
                     "ret_code": probe_ret,
                     "steps": probe_steps,
                 },
+                "supportMultiSku": support_multi_sku,
             }),
             extra: json!({}),
         },
@@ -932,7 +954,51 @@ async fn refresh_account(
             "ret_code": probe_ret,
             "steps": probe_steps,
         },
+        "supportMultiSku": support_multi_sku,
     })))
+}
+
+pub(crate) async fn sync_multi_sku_capability(state: &AppState, uid: &str) -> Result<bool, String> {
+    let payload = successful_upstream_h5_request(
+        state,
+        uid,
+        crate::sealed_protocol::sealed_str!("mtop.idle.idleitem.publish.preget"),
+        "3.0",
+        json!({
+            "fishAdCode": "",
+            "gps": "",
+            "inputJson": "{\"sourceId\":\"main_publish_item\",\"isOldFriendly\":\"false\"}",
+            "latitude": "",
+            "longitude": "",
+        }),
+        Vec::new(),
+    )
+    .await?;
+    let supported = payload
+        .get("data")
+        .and_then(|data| data.get("pages"))
+        .and_then(Value::as_array)
+        .and_then(|pages| pages.first())
+        .and_then(|page| page.get("container"))
+        .and_then(|container| container.get("data"))
+        .and_then(|data| data.get("dynamicData"))
+        .and_then(|dynamic| dynamic.get("supportMultiSku"))
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "publish preget response omitted supportMultiSku".to_string())?;
+
+    let mut extra = account_extra_map(state.storage().accounts(), uid)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "account not found while saving publish capability".to_string())?;
+    extra.insert("supportMultiSku".to_string(), Value::Bool(supported));
+    extra.insert(
+        "multiSkuCapabilityCheckedAt".to_string(),
+        Value::from(unix_seconds_now()),
+    );
+    persist_account_extra(state.storage().accounts(), uid, &extra)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(supported)
 }
 
 async fn refresh_all_accounts(
@@ -969,11 +1035,32 @@ async fn refresh_all_accounts(
                 "detail": error.detail(),
                 "reason": "remote_binding_restricted",
                 "refreshed_at": 0.0,
+                "supportMultiSku": null,
             }));
             continue;
         }
         match cookie_refresh::refresh_account_cookies_deep(state.storage().accounts(), &uid).await {
             Ok(outcome) => {
+                let support_multi_sku = if outcome.ok {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        sync_multi_sku_capability(&state, &uid),
+                    )
+                    .await
+                    {
+                        Ok(Ok(supported)) => Some(supported),
+                        Ok(Err(error)) => {
+                            tracing::warn!(uid = %uid, error = %error, "failed to refresh account multi-inventory capability during batch refresh");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::warn!(uid = %uid, "account multi-inventory capability timed out during batch refresh");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 if outcome.ok {
                     ok_count += 1;
                 } else {
@@ -985,6 +1072,7 @@ async fn refresh_all_accounts(
                     "detail": outcome.detail,
                     "reason": outcome.reason,
                     "refreshed_at": outcome.refreshed_at,
+                    "supportMultiSku": support_multi_sku,
                 }));
             }
             Err(err) => {
@@ -995,6 +1083,7 @@ async fn refresh_all_accounts(
                     "detail": err,
                     "reason": "refresh_error",
                     "refreshed_at": 0.0,
+                    "supportMultiSku": null,
                 }));
             }
         }

@@ -16,6 +16,7 @@ import { useSafeNotify } from '../../components/Notify'
 import { useTaskProgressStore } from '../../store/taskProgressStore'
 import { filterBusinessAccounts } from '../../utils/accountAccess'
 import { SensitiveItemImage, SensitiveValue } from '../../components/SensitiveValue'
+import { MultiSkuCapabilityBadge } from '../items/MultiSkuCapabilityBadge'
 
 /* ── Types ────────────────────────────────────────────────────────── */
 
@@ -104,6 +105,7 @@ export function BatchListModal({
 
   // Options
   const [shippingType, setShippingType] = useState<'free' | 'fixed' | 'self'>('free')
+  const [quantity, setQuantity] = useState('1')
   const [enableCoin, setEnableCoin] = useState(true)
   const [coinPct, setCoinPct] = useState('5')
   const [grouponEnabled, setGrouponEnabled] = useState(true)
@@ -159,6 +161,11 @@ export function BatchListModal({
     if (!selectedUids.length || !items.length || running) return
     if (!availableAccounts.length) {
       notify('当前没有可用于上架的在线账号', 'error')
+      return
+    }
+    const publishQuantity = Number(quantity)
+    if (!Number.isSafeInteger(publishQuantity) || publishQuantity < 1) {
+      notify('库存数量必须是大于 0 的正整数', 'error')
       return
     }
     setRunning(true)
@@ -257,7 +264,7 @@ export function BatchListModal({
             }),
             noBargain: importData?.noBargain ?? false,
             canFreeShipping: shippingType === 'free',
-            shippingType, quantity: 1,
+            shippingType, quantity: publishQuantity,
             province: String(loc.province || ''),
             city: String(loc.city || ''),
             area: String(loc.area || ''),
@@ -415,8 +422,11 @@ export function BatchListModal({
                       <input type="checkbox" checked={checked}
                         onChange={() => toggleUid(a.uid)}
                         className="accent-[var(--primary)] shrink-0" />
-                      <span className="text-[12px] truncate flex-1 min-w-0" style={{ color: checked ? 'var(--primary)' : 'var(--text-main)' }}>
-                        <SensitiveValue kind="account" value={a.nick || a.uid} />
+                      <span className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className="truncate text-[12px]" style={{ color: checked ? 'var(--primary)' : 'var(--text-main)' }}>
+                          <SensitiveValue kind="account" value={a.nick || a.uid} />
+                        </span>
+                        <MultiSkuCapabilityBadge supportMultiSku={a.supportMultiSku} />
                       </span>
                       {fp > 0 ? (
                         <span className="shrink-0 text-[10px] font-mono tabular-nums"
@@ -467,6 +477,20 @@ export function BatchListModal({
               ) : null}
             </div>
           </div>
+
+          <label className="flex w-fit items-center gap-2 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            <span>每个商品库存</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              aria-label="每个商品库存数量"
+              value={quantity}
+              onChange={e => setQuantity(e.target.value)}
+              className="w-[88px] rounded-[6px] px-2 py-1 text-[12px] text-center font-mono"
+              style={{ border: '1px solid var(--control-border)', background: 'var(--surface-control)', color: 'var(--text-main)' }}
+            />
+          </label>
 
           {/* Options row */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">

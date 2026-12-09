@@ -24,8 +24,8 @@ pub mod stats;
 pub mod tasks;
 pub(crate) mod tenant;
 
-/// Public local runtime endpoints. User login and license exchange are not part
-/// of this single-user, loopback-only application.
+/// Public runtime endpoints. Product login and license exchange are not part of
+/// this single-instance community edition.
 pub fn public_router() -> Router<AppState> {
     Router::new()
         .route(
@@ -34,9 +34,8 @@ pub fn public_router() -> Router<AppState> {
         )
 }
 
-/// Local business API. `app::build_app` supplies a fixed local identity and
-/// binds only to loopback; the application has no product login or per-user
-/// tenant model.
+/// Business API. `app::build_app` supplies a fixed local-admin identity; the
+/// application has no product login or per-user tenant model.
 pub fn protected_router() -> Router<AppState> {
     Router::new()
         .route(

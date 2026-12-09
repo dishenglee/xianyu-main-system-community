@@ -262,16 +262,36 @@ async fn existing_republish_result(
 
     let sync = super::sync_items_to_db(state, uid).await?;
     if !sync.ok {
-        return Err(format!(
-            "当前无法确认账号在售商品状态；为避免重复发布，本次未提交：{}",
-            sync.detail
-        ));
+        // This is a duplicate-prevention preflight, not the publish request
+        // itself. A temporary management-list failure must not turn a valid
+        // republish call into an HTTP 500 before the upstream publish runs.
+        // The post-publish confirmation still verifies the resulting listing
+        // and reports a pending confirmation when the list remains unavailable.
+        tracing::warn!(
+            target: "market.items_open",
+            uid = %uid,
+            source_item_id = %source_item_id,
+            detail = %sync.detail,
+            "republish preflight sync unavailable; continuing with upstream publish"
+        );
     }
     if let Some(target_item_id) = target_item_id {
         let target = fetch_item(state.storage().xianyu(), uid, &target_item_id)
             .await
             .map_err(|error| error.to_string())?;
         if item_is_confirmed_on_sale(target.as_ref()) {
+            if let Err(error) =
+                mark_republished_source(state, uid, source_item_id, &target_item_id).await
+            {
+                tracing::warn!(
+                    target: "market.items_open",
+                    uid = %uid,
+                    source_item_id = %source_item_id,
+                    published_item_id = %target_item_id,
+                    error = %error,
+                    "failed to repair republished item relation"
+                );
+            }
             return Ok(Some(already_republished_result(&target_item_id)));
         }
     }
@@ -324,24 +344,37 @@ async fn mark_republished_source(
         .bind(source_item_id)
         .fetch_optional(pool)
         .await?;
-    let Some(row) = row else {
-        return Ok(());
-    };
-    let raw = row.try_get::<String, _>("detail_json").unwrap_or_default();
-    let mut detail = super::json_object_from_text(&raw)
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    detail.insert(
-        "republishedToItemId".to_string(),
-        Value::String(published_item_id.to_string()),
-    );
-    sqlx::query("UPDATE account_items SET detail_json = ? WHERE uid = ? AND item_id = ?")
-        .bind(Value::Object(detail).to_string())
-        .bind(uid)
-        .bind(source_item_id)
-        .execute(pool)
-        .await?;
+    if let Some(row) = row {
+        let raw = row.try_get::<String, _>("detail_json").unwrap_or_default();
+        let mut detail = super::json_object_from_text(&raw)
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        detail.insert(
+            "republishedToItemId".to_string(),
+            Value::String(published_item_id.to_string()),
+        );
+        sqlx::query("UPDATE account_items SET detail_json = ? WHERE uid = ? AND item_id = ?")
+            .bind(Value::Object(detail).to_string())
+            .bind(uid)
+            .bind(source_item_id)
+            .execute(pool)
+            .await?;
+    }
+    if let Err(error) = state
+        .storage()
+        .attach_republished_delivery_item(uid, source_item_id, published_item_id)
+        .await
+    {
+        tracing::warn!(
+            target: "market.items_open",
+            uid = %uid,
+            source_item_id = %source_item_id,
+            published_item_id = %published_item_id,
+            error = %error,
+            "failed to attach auto-delivery configuration to republished listing"
+        );
+    }
     Ok(())
 }
 
@@ -641,6 +674,16 @@ pub(crate) async fn run_item_open_action(
     item_id: &str,
     _item_context: Value,
 ) -> Result<Value, String> {
+    run_item_open_action_with_quantity(state, uid, item_id, None, _item_context).await
+}
+
+pub(crate) async fn run_item_open_action_with_quantity(
+    state: &AppState,
+    uid: &str,
+    item_id: &str,
+    quantity: Option<i64>,
+    _item_context: Value,
+) -> Result<Value, String> {
     let payload = ItemOpenPayload {
         uid: uid.to_string(),
         item_id: item_id.to_string(),
@@ -656,7 +699,7 @@ pub(crate) async fn run_item_open_action(
         shipping_type: None,
         post_price: String::new(),
         freight_template_id: String::new(),
-        quantity: None,
+        quantity,
         image_urls: None,
         card_list: Vec::new(),
         prop_selections: Value::Null,
@@ -745,10 +788,12 @@ mod tests {
     use sqlx::{sqlite::SqlitePoolOptions, Executor};
     use std::sync::Arc;
 
+    use super::super::items_edit::build_h5_edit_payload;
     use super::{
-        already_republished_result, confirmation_item_id, find_existing_on_sale_listing,
-        item_is_confirmed_on_sale, listing_fingerprint_matches, pending_confirmation_result,
-        republish_lock, republished_target_id, ExistingOnSaleListing,
+        already_republished_result, confirmation_item_id, edit_payload_from_open,
+        find_existing_on_sale_listing, item_is_confirmed_on_sale, listing_fingerprint_matches,
+        pending_confirmation_result, republish_lock, republished_target_id, ExistingOnSaleListing,
+        ItemOpenPayload,
     };
 
     #[test]
@@ -915,6 +960,20 @@ mod tests {
             confirmation_item_id(&json!({ "ret": ["SUCCESS::调用成功"] }), "old-item"),
             "old-item"
         );
+    }
+
+    #[test]
+    fn auto_republish_quantity_overrides_the_sold_out_snapshot_quantity() {
+        let payload: ItemOpenPayload =
+            serde_json::from_value(json!({"uid": "uid-1", "item_id": "old-item", "quantity": 8}))
+                .expect("parse item open payload");
+        let edit_payload = edit_payload_from_open(&payload, json!({"quantity": 1}));
+        let open_payload = build_h5_edit_payload(
+            &edit_payload,
+            &crate::xianyu_client::LocationContext::default(),
+        );
+
+        assert_eq!(open_payload["quantity"], "8");
     }
 
     #[test]

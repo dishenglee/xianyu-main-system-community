@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Timelike};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::Row;
 use tokio::{
     sync::watch,
@@ -11,7 +11,7 @@ use tokio::{
 use tracing::warn;
 
 use crate::{
-    automation_raw_report::{emit_automation_raw_report, AutomationRawReport},
+    automation_raw_report::{AutomationRawReport, emit_automation_raw_report},
     routes::market::{coin, exposure, sync_items_to_db},
     state::AppState,
     storage::{NewOperationJob, NewOperationJobItem, NewOperationLog, StorageError},
@@ -521,6 +521,8 @@ async fn execute_account_action(
     }
     let mut success = 0_usize;
     let mut fail = 0_usize;
+    let mut skipped = 0_usize;
+    let mut waiting = 0_usize;
     for account in accounts {
         let result = run(state.clone(), account.uid.clone(), schedule.config.clone()).await;
         let (payload, runtime_error) = match result {
@@ -528,12 +530,34 @@ async fn execute_account_action(
             Err(error) => (json!({ "error": error.clone() }), Some(error)),
         };
         let ok = runtime_error.is_none() && payload_success(&payload);
-        if ok {
+        let waiting_account = payload
+            .get("data")
+            .and_then(|data| data.get("waiting"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let skipped_account = payload
+            .get("data")
+            .and_then(|data| data.get("skipped"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if waiting_account {
+            waiting += 1;
+        }
+        if skipped_account {
+            skipped += 1;
+        }
+        if ok && !skipped_account {
             success += 1
-        } else {
+        } else if !ok {
             fail += 1
         }
-        let status = if ok { "success" } else { "failed" };
+        let status = if skipped_account {
+            "skipped"
+        } else if ok {
+            "success"
+        } else {
+            "failed"
+        };
         let message = runtime_error
             .as_deref()
             .map(str::to_string)
@@ -561,7 +585,14 @@ async fn execute_account_action(
         )
         .await;
     }
-    Ok(format!("账号任务完成：成功 {success}，失败 {fail}"))
+    if schedule.action == "coin_promotion" && waiting > 0 && success == 0 && fail == 0 {
+        return Ok(format!(
+            "当前商品都在推广期，任务保持开启并等待下次检查；跳过 {skipped} 个账号"
+        ));
+    }
+    Ok(format!(
+        "账号任务完成：成功 {success}，失败 {fail}，跳过 {skipped}"
+    ))
 }
 
 fn payload_success(payload: &Value) -> bool {
@@ -759,20 +790,7 @@ pub async fn execute_schedule_once(
             execute_account_action(state, schedule, |state, uid, config| {
                 Box::pin(async move {
                     let object = account_config_object(&config, &uid);
-                    let item_id = object
-                        .get("itemId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    if item_id.trim().is_empty() {
-                        return Err("缺少推广商品".to_string());
-                    }
-                    let cost = object
-                        .get("costCoinNum")
-                        .cloned()
-                        .unwrap_or_else(|| json!(0));
-                    coin::run_coin_promotion_create_action(&state, &uid, &item_id, cost, object)
-                        .await
+                    coin::run_coin_promotion_schedule_action(&state, &uid, object).await
                 })
             })
             .await

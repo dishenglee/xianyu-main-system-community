@@ -22,6 +22,7 @@ import {
   resolveSimpleItemFlag,
 } from '../publishUtils'
 import { filterBusinessAccounts } from '../../../utils/accountAccess'
+import { MultiSkuCapabilityBadge } from '../MultiSkuCapabilityBadge'
 import { emitActionFailure, emitActionLog, emitActionStarted, emitActionSuccess } from '../../../bootstrap/actionLogging'
 
 interface PublishWizardSheetProps {
@@ -836,15 +837,18 @@ export function PublishWizardSheet({ open, accounts, onClose, onPublished, notif
                       if (!form.uid) update('uid', a.uid)
                       if (!selectedUids.length) update('uid', a.uid)
                     }}
-                    className="flex items-center gap-2 p-2 rounded-xl text-left transition-colors"
+                    className="flex items-start gap-2 p-2 rounded-xl text-left transition-colors"
                     style={{
                       backgroundColor: checked ? 'var(--primary-light)' : 'var(--surface-soft)',
                       border: `2px solid ${checked ? 'var(--primary)' : 'transparent'}`,
                     }}
                   >
                     <div className="w-2 h-7 rounded-full shrink-0" style={{ backgroundColor: colorForAccount(a.uid) }} />
-                    <span className="text-[13px] font-medium truncate flex-1 min-w-0" style={{ color: checked ? 'var(--primary)' : 'var(--text-main)' }}>
-                      {a.nick || a.uid}
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                      <span className="truncate text-[13px] font-medium" style={{ color: checked ? 'var(--primary)' : 'var(--text-main)' }}>
+                        {a.nick || a.uid}
+                      </span>
+                      <MultiSkuCapabilityBadge supportMultiSku={a.supportMultiSku} />
                     </span>
                     {checked && <span className="text-[10px] shrink-0" style={{ color: 'var(--primary)' }}>✓</span>}
                   </button>

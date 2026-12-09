@@ -77,6 +77,7 @@ const emptyForm = {
   poolPreference: null,
   fixedEnabled: false,
   fixedMessage: '',
+  autoRelistEnabled: false,
   enabled: true,
 }
 
@@ -193,6 +194,16 @@ export default function DeliveryPage() {
       selectedCreateAccounts.map((account) => [account.uid, selectedCreateItemIdsByUid[account.uid] ?? []]),
     )),
     [selectedCreateAccounts, selectedCreateItemIdsByUid],
+  )
+  const selectedCreateProductsForRelist = useMemo(
+    () => selectedCreateAccounts.flatMap((account) => {
+      const selectedIds = new Set(selectedCreateItemIdsByUid[account.uid] ?? [])
+      const state = createProductStatesByUid[account.uid]
+      return (state?.items ?? [])
+        .filter((item) => selectedIds.has(item.id))
+        .map((item) => ({ ...item, accountLabel: account.nick || account.uid }))
+    }),
+    [createProductStatesByUid, selectedCreateAccounts, selectedCreateItemIdsByUid],
   )
   const poolOptions = useMemo(
     () => buildDeliveryPoolOptions(poolCards),
@@ -484,6 +495,7 @@ export default function DeliveryPage() {
       poolPreference: typeof config.oneTimeEnabled === 'boolean' ? config.oneTimeEnabled : null,
       fixedEnabled: Boolean(config.fixedMessage),
       fixedMessage: config.fixedMessage || '',
+      autoRelistEnabled: Boolean(config.autoRelistEnabled),
       enabled: Boolean(config.enabled),
     })
     setError('')
@@ -532,6 +544,7 @@ export default function DeliveryPage() {
           poolTags: submitPoolTags,
           fixedPoolTags: submitFixedPoolTags,
           fixedMessage: form.fixedEnabled ? form.fixedMessage.trim() : '',
+          autoRelistEnabled: Boolean(form.autoRelistEnabled),
           oneTimeEnabled: submitPoolTags.length > 0,
           enabled: form.enabled,
         })
@@ -558,6 +571,7 @@ export default function DeliveryPage() {
             poolTags: submitPoolTags,
             fixedPoolTags: submitFixedPoolTags,
             fixedMessage: form.fixedEnabled ? form.fixedMessage.trim() : '',
+            autoRelistEnabled: Boolean(form.autoRelistEnabled),
             oneTimeEnabled: submitPoolTags.length > 0,
             enabled: form.enabled,
           },
@@ -1070,6 +1084,48 @@ export default function DeliveryPage() {
 
             <label className="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5" style={{ borderColor: 'var(--border-light)' }}><input type="checkbox" checked={form.fixedEnabled} onChange={(event) => setForm((current) => ({ ...current, fixedEnabled: event.target.checked, fixedMessage: event.target.checked ? current.fixedMessage : '' }))} style={{ accentColor: 'var(--primary)' }} /><span className="text-[13px] font-semibold">固定说明</span></label>
             {form.fixedEnabled ? <textarea className="input min-h-[96px]" value={form.fixedMessage} onChange={(event) => setForm((current) => ({ ...current, fixedMessage: event.target.value }))} placeholder={'您好，你的卡密如下，请及时使用\nXXXX-XXXXX-XXXX-'} /> : null}
+
+            <div className="border-t pt-3" style={{ borderColor: 'var(--border-light)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold" style={{ color: 'var(--text-main)' }}>商品售罄后自动重新上架</div>
+                  <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>恢复数量使用保存时读取到的闲鱼商品库存</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(form.autoRelistEnabled)}
+                  aria-label="商品售罄后自动重新上架"
+                  disabled={saving}
+                  onClick={() => setForm((current) => ({ ...current, autoRelistEnabled: !current.autoRelistEnabled }))}
+                  className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
+                  style={{ background: form.autoRelistEnabled ? 'var(--success)' : 'var(--control-border)' }}
+                >
+                  <span
+                    className="inline-block h-5 w-5 rounded-full bg-white shadow transition-transform"
+                    style={{ transform: form.autoRelistEnabled ? 'translateX(22px)' : 'translateX(2px)' }}
+                  />
+                </button>
+              </div>
+              {form.autoRelistEnabled ? (
+                <div className="mt-2 rounded-[10px] px-3 py-2 text-[11px]" style={{ background: 'var(--surface-soft)', color: 'var(--text-secondary)' }}>
+                  <div>
+                    {editing
+                      ? `当前已同步库存：${formatStock((selectedProduct || editing?.product)?.quantity)}；保存时将以最新库存作为恢复数量。`
+                      : `已选 ${selectedCreateProductsForRelist.length} 个商品；下方为当前库存预览，保存时会按各账号商品的最新库存记录恢复数量。`}
+                  </div>
+                  {!editing && selectedCreateProductsForRelist.length ? (
+                    <div className="mt-1 max-h-24 space-y-0.5 overflow-y-auto">
+                      {selectedCreateProductsForRelist.map((item) => (
+                        <div key={`${item.uid || item.accountLabel}:${item.id}`} className="truncate" title={`${item.accountLabel} · ${item.title} · ${formatStock(item.quantity)}`}>
+                          {item.accountLabel} · {item.title} · {formatStock(item.quantity)}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
 
             <label className="flex items-center gap-3 rounded-2xl border px-4 py-3 text-[13px] cursor-pointer" style={{ borderColor: 'var(--border-light)' }}>
               <input

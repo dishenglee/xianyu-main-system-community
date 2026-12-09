@@ -41,6 +41,7 @@ import { useNotify } from '../../components/Notify'
 import { useAppDialog } from '../../components/AppDialog'
 import { useDevice } from '../../hooks/useDevice'
 import { emitActionFailure, emitActionLog, emitActionStarted, emitActionSuccess } from '../../bootstrap/actionLogging'
+import { isTauriRuntime } from '../../tauriRuntime'
 
 type SelectionMap = Record<string, boolean>
 type TransferProgress = { percent: number; label: string } | null
@@ -285,6 +286,28 @@ function ResultNotice({ result }: { result: AccountDataExportResult | null }) {
 }
 
 export default function BundleTransferPage() {
+  if (!isTauriRuntime()) {
+    return (
+      <div className="flex h-full min-h-0 items-center justify-center px-5 py-8">
+        <section className="surface-card w-full max-w-xl rounded-[16px] p-6">
+          <div className="flex items-start gap-3">
+            <HardDrive className="mt-0.5 h-5 w-5 shrink-0" style={{ color: 'var(--primary)' }} />
+            <div>
+              <h1 className="text-[18px] font-semibold" style={{ color: 'var(--text-main)' }}>账号数据导入/导出</h1>
+              <p className="mt-2 text-[14px] leading-6" style={{ color: 'var(--text-secondary)' }}>
+                文件备份和恢复需要桌面端文件系统能力，Docker 网页管理暂不支持此功能。其他管理页面仍可正常使用。
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  return <DesktopBundleTransferPage />
+}
+
+function DesktopBundleTransferPage() {
   const cloudSyncAvailable: boolean = false
   const { isMobile } = useDevice()
   const notify = useNotify()

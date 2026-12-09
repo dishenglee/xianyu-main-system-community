@@ -45,8 +45,9 @@ impl StorageState {
             r#"
             INSERT INTO delivery_rules (
                 cookie_id, keyword, item_id, card_pool_tag, card_pool_scope,
-                fixed_message, one_time_enabled, enabled, needs_repair, created_at
-            ) VALUES (?, '', ?, ?, ?, ?, ?, ?, 0, ?)
+                fixed_message, one_time_enabled, enabled, needs_repair, created_at,
+                auto_relist_enabled, auto_relist_quantity
+            ) VALUES (?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             "#,
         )
         .bind(input.uid.trim())
@@ -57,6 +58,12 @@ impl StorageState {
         .bind(if input.one_time_enabled { 1_i64 } else { 0_i64 })
         .bind(if input.enabled { 1_i64 } else { 0_i64 })
         .bind(now)
+        .bind(if input.auto_relist_enabled {
+            1_i64
+        } else {
+            0_i64
+        })
+        .bind(input.auto_relist_quantity.max(0))
         .execute(&mut *tx)
         .await?;
 
@@ -84,8 +91,11 @@ impl StorageState {
             r#"
             SELECT id, cookie_id, item_id, fixed_message, one_time_enabled,
                    enabled, needs_repair, card_pool_scope, card_pool_tag, created_at,
+                   auto_relist_enabled, auto_relist_quantity,
+                   auto_relist_last_attempt_at, auto_relist_last_error,
                    COALESCE((SELECT GROUP_CONCAT(pool_tag, char(31)) FROM delivery_rule_card_pools p WHERE p.rule_id = delivery_rules.id ORDER BY position), '') AS pool_tags,
-                   COALESCE((SELECT GROUP_CONCAT(pool_tag, char(31)) FROM delivery_rule_fixed_card_pools p WHERE p.rule_id = delivery_rules.id ORDER BY position), '') AS fixed_pool_tags
+                   COALESCE((SELECT GROUP_CONCAT(pool_tag, char(31)) FROM delivery_rule_fixed_card_pools p WHERE p.rule_id = delivery_rules.id ORDER BY position), '') AS fixed_pool_tags,
+                   COALESCE((SELECT GROUP_CONCAT(item_id, char(31)) FROM delivery_rule_item_aliases a WHERE a.rule_id = delivery_rules.id ORDER BY created_at), '') AS item_aliases
             FROM delivery_rules
             WHERE cookie_id = ?
             ORDER BY created_at DESC, id DESC
@@ -108,8 +118,11 @@ impl StorageState {
             r#"
             SELECT id, cookie_id, item_id, fixed_message, one_time_enabled,
                    enabled, needs_repair, card_pool_scope, card_pool_tag, created_at,
+                   auto_relist_enabled, auto_relist_quantity,
+                   auto_relist_last_attempt_at, auto_relist_last_error,
                    COALESCE((SELECT GROUP_CONCAT(pool_tag, char(31)) FROM delivery_rule_card_pools p WHERE p.rule_id = delivery_rules.id ORDER BY position), '') AS pool_tags,
-                   COALESCE((SELECT GROUP_CONCAT(pool_tag, char(31)) FROM delivery_rule_fixed_card_pools p WHERE p.rule_id = delivery_rules.id ORDER BY position), '') AS fixed_pool_tags
+                   COALESCE((SELECT GROUP_CONCAT(pool_tag, char(31)) FROM delivery_rule_fixed_card_pools p WHERE p.rule_id = delivery_rules.id ORDER BY position), '') AS fixed_pool_tags,
+                   COALESCE((SELECT GROUP_CONCAT(item_id, char(31)) FROM delivery_rule_item_aliases a WHERE a.rule_id = delivery_rules.id ORDER BY created_at), '') AS item_aliases
             FROM delivery_rules
             WHERE id = ?
             "#,
@@ -505,6 +518,21 @@ impl StorageState {
             builder.push_bind(if enabled { 1_i64 } else { 0_i64 });
             changed = true;
         }
+        if let Some(enabled) = input.auto_relist_enabled {
+            assignment(&mut builder, "auto_relist_enabled");
+            builder.push_bind(if enabled { 1_i64 } else { 0_i64 });
+            changed = true;
+        }
+        if let Some(quantity) = input.auto_relist_quantity {
+            assignment(&mut builder, "auto_relist_quantity");
+            builder.push_bind(quantity.max(0));
+            changed = true;
+        }
+        if input.auto_relist_enabled == Some(false) {
+            assignment(&mut builder, "auto_relist_last_error");
+            builder.push_bind("");
+            changed = true;
+        }
         if changed {
             builder.push(" WHERE id = ").push_bind(id);
             builder.build().execute(&mut *tx).await?;
@@ -812,26 +840,29 @@ impl StorageState {
         if uid.is_empty() {
             return Ok(0);
         }
+        self.repair_republished_delivery_item_links(uid).await?;
         let configurations = self.list_delivery_configuration_records(uid).await?;
         let mut created = 0_i64;
         for configuration in configurations
             .into_iter()
             .filter(|record| record.enabled && !record.needs_repair)
         {
-            let orders = sqlx::query(
-                r#"
-                SELECT tid, buyer_id, item_id, purchase_quantity, status, status_text
-                     , COALESCE(purchase_quantity_source, '') AS purchase_quantity_source
-                FROM account_orders
-                WHERE uid = ? AND item_id = ?
-                ORDER BY updated_at DESC, created_at DESC, tid DESC
-                LIMIT 200
-                "#,
-            )
-            .bind(uid)
-            .bind(&configuration.item_id)
-            .fetch_all(&self.xianyu)
-            .await?;
+            let mut item_ids = configuration.item_aliases.clone();
+            item_ids.push(configuration.item_id.clone());
+            item_ids.sort();
+            item_ids.dedup();
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT tid, buyer_id, item_id, purchase_quantity, status, status_text, COALESCE(purchase_quantity_source, '') AS purchase_quantity_source FROM account_orders WHERE uid = ",
+            );
+            query.push_bind(uid).push(" AND item_id IN (");
+            let mut separated = query.separated(", ");
+            for item_id in &item_ids {
+                separated.push_bind(item_id);
+            }
+            separated.push_unseparated(
+                ") ORDER BY updated_at DESC, created_at DESC, tid DESC LIMIT 200",
+            );
+            let orders = query.build().fetch_all(&self.xianyu).await?;
 
             for order in orders {
                 let status = order.get::<String, _>("status");
@@ -873,6 +904,131 @@ impl StorageState {
         Ok(created)
     }
 
+    pub async fn attach_republished_delivery_item(
+        &self,
+        uid: &str,
+        source_item_id: &str,
+        target_item_id: &str,
+    ) -> Result<bool, StorageError> {
+        let uid = uid.trim();
+        let source_item_id = source_item_id.trim();
+        let target_item_id = target_item_id.trim();
+        if uid.is_empty() || source_item_id.is_empty() || target_item_id.is_empty() {
+            return Ok(false);
+        }
+        if source_item_id == target_item_id {
+            return Ok(false);
+        }
+
+        let mut tx =
+            begin_immediate_with_retry(&self.accounts, "attach_republished_delivery_item").await?;
+        let target_config = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM delivery_rules WHERE cookie_id = ? AND item_id = ? LIMIT 1",
+        )
+        .bind(uid)
+        .bind(target_item_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if target_config.is_some() {
+            tx.commit().await?;
+            return Ok(false);
+        }
+
+        let rule_id = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM delivery_rules WHERE cookie_id = ? AND item_id = ? ORDER BY enabled DESC, id DESC LIMIT 1",
+        )
+        .bind(uid)
+        .bind(source_item_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(rule_id) = rule_id else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        let now = unix_millis_now();
+        sqlx::query(
+            "INSERT OR IGNORE INTO delivery_rule_item_aliases (rule_id, item_id, created_at) VALUES (?, ?, ?)",
+        )
+        .bind(rule_id)
+        .bind(source_item_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        let moved = sqlx::query(
+            "UPDATE delivery_rules SET item_id = ?, auto_relist_last_error = '' WHERE id = ? AND cookie_id = ? AND item_id = ?",
+        )
+        .bind(target_item_id)
+        .bind(rule_id)
+        .bind(uid)
+        .bind(source_item_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(moved.rows_affected() > 0)
+    }
+
+    async fn repair_republished_delivery_item_links(&self, uid: &str) -> Result<(), StorageError> {
+        let rows = sqlx::query(
+            "SELECT item_id, detail_json FROM account_items WHERE uid = ? AND detail_json LIKE '%republishedToItemId%'",
+        )
+        .bind(uid.trim())
+        .fetch_all(&self.xianyu)
+        .await?;
+        for row in rows {
+            let source_item_id = row.get::<String, _>("item_id");
+            let detail_json = row.get::<String, _>("detail_json");
+            let Ok(detail) = serde_json::from_str::<serde_json::Value>(&detail_json) else {
+                continue;
+            };
+            let Some(target_item_id) = detail
+                .get("republishedToItemId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            self.attach_republished_delivery_item(uid, &source_item_id, target_item_id)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn claim_delivery_auto_relist_attempt(
+        &self,
+        rule_id: i64,
+        now: i64,
+        cooldown_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let result = sqlx::query(
+            r#"
+            UPDATE delivery_rules
+            SET auto_relist_last_attempt_at = ?, auto_relist_last_error = ''
+            WHERE id = ? AND enabled = 1 AND auto_relist_enabled = 1
+              AND (auto_relist_last_attempt_at = 0 OR auto_relist_last_attempt_at <= ?)
+            "#,
+        )
+        .bind(now)
+        .bind(rule_id)
+        .bind(now.saturating_sub(cooldown_ms))
+        .execute(&self.accounts)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub async fn record_delivery_auto_relist_error(
+        &self,
+        rule_id: i64,
+        message: &str,
+    ) -> Result<(), StorageError> {
+        sqlx::query("UPDATE delivery_rules SET auto_relist_last_error = ? WHERE id = ?")
+            .bind(message.chars().take(500).collect::<String>())
+            .bind(rule_id)
+            .execute(&self.accounts)
+            .await?;
+        Ok(())
+    }
+
     /// Ready-to-ship orders that cannot enter the delivery queue because their item has no
     /// enabled delivery rule.  They used to be silently skipped by the rule-oriented scan.
     pub async fn pending_delivery_order_mismatches(
@@ -883,6 +1039,7 @@ impl StorageState {
         if uid.is_empty() {
             return Ok(Vec::new());
         }
+        self.repair_republished_delivery_item_links(uid).await?;
         // `account_orders` lives in xianyu.db while delivery rules live in
         // accounts.db. SQLite pools do not share attached schemas, so resolve
         // enabled rule item IDs from the accounts pool before querying orders.
@@ -891,7 +1048,9 @@ impl StorageState {
             .await?
             .into_iter()
             .filter(|record| record.enabled && !record.needs_repair)
-            .map(|record| record.item_id)
+            .flat_map(|record| {
+                std::iter::once(record.item_id).chain(record.item_aliases.into_iter())
+            })
             .collect::<std::collections::HashSet<_>>();
         let rows = sqlx::query(
             r#"
@@ -3263,6 +3422,16 @@ fn delivery_configuration_from_row(row: SqliteRow) -> DeliveryConfigurationRecor
         pool_tag: legacy_pool_tag,
         pool_tags,
         fixed_pool_tags,
+        item_aliases: row
+            .get::<String, _>("item_aliases")
+            .split('\u{1f}')
+            .filter(|item_id| !item_id.is_empty())
+            .map(str::to_string)
+            .collect(),
+        auto_relist_enabled: row.get::<i64, _>("auto_relist_enabled") != 0,
+        auto_relist_quantity: row.get("auto_relist_quantity"),
+        auto_relist_last_attempt_at: row.get("auto_relist_last_attempt_at"),
+        auto_relist_last_error: row.get("auto_relist_last_error"),
         created_at: row.get::<f64, _>("created_at") as i64,
     }
 }
@@ -3532,6 +3701,16 @@ fn delivery_discovery_alert_from_row(row: SqliteRow) -> DeliveryDiscoveryAlert {
 #[cfg(test)]
 mod tests {
     use super::is_closed_or_refunded_order;
+    use crate::storage::StorageState;
+    use sqlx::{sqlite::SqlitePoolOptions, Row};
+
+    async fn test_pool() -> sqlx::SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("create test database")
+    }
 
     #[test]
     fn identifies_closed_and_refunded_orders_for_missed_run_reconciliation() {
@@ -3545,5 +3724,76 @@ mod tests {
             "等待卖家发货"
         ));
         assert!(!is_closed_or_refunded_order("trade_success", "交易成功"));
+    }
+
+    #[tokio::test]
+    async fn repairs_historical_republished_delivery_rule_and_keeps_old_item_alias() {
+        let accounts = test_pool().await;
+        let xianyu = test_pool().await;
+        sqlx::query(
+            "CREATE TABLE delivery_rules (id INTEGER PRIMARY KEY, cookie_id TEXT NOT NULL, item_id TEXT NOT NULL, enabled INTEGER NOT NULL, auto_relist_enabled INTEGER NOT NULL, auto_relist_quantity INTEGER NOT NULL, auto_relist_last_attempt_at INTEGER NOT NULL DEFAULT 0, auto_relist_last_error TEXT NOT NULL DEFAULT '')",
+        )
+        .execute(&accounts)
+        .await
+        .expect("create delivery rules");
+        sqlx::query(
+            "CREATE TABLE delivery_rule_item_aliases (rule_id INTEGER NOT NULL, item_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(rule_id, item_id))",
+        )
+        .execute(&accounts)
+        .await
+        .expect("create item aliases");
+        sqlx::query(
+            "CREATE TABLE account_items (uid TEXT NOT NULL, item_id TEXT NOT NULL, detail_json TEXT NOT NULL)",
+        )
+        .execute(&xianyu)
+        .await
+        .expect("create account items");
+        sqlx::query("INSERT INTO delivery_rules (id, cookie_id, item_id, enabled, auto_relist_enabled, auto_relist_quantity) VALUES (1, 'uid-1', 'old-item', 1, 1, 8)")
+            .execute(&accounts)
+            .await
+            .expect("insert old delivery rule");
+        sqlx::query("INSERT INTO account_items (uid, item_id, detail_json) VALUES ('uid-1', 'old-item', '{\"republishedToItemId\":\"new-item\"}')")
+            .execute(&xianyu)
+            .await
+            .expect("insert historical relation");
+
+        let state = StorageState {
+            accounts: accounts.clone(),
+            xianyu,
+            live_state: accounts.clone(),
+            notifications: accounts.clone(),
+            databases: Vec::new(),
+            startup_count: 0,
+        };
+        state
+            .repair_republished_delivery_item_links("uid-1")
+            .await
+            .expect("repair historical item relation");
+        state
+            .repair_republished_delivery_item_links("uid-1")
+            .await
+            .expect("repair should be idempotent");
+
+        let rule = sqlx::query("SELECT item_id FROM delivery_rules WHERE id = 1")
+            .fetch_one(&accounts)
+            .await
+            .expect("read updated rule");
+        assert_eq!(rule.get::<String, _>("item_id"), "new-item");
+        let aliases = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM delivery_rule_item_aliases WHERE rule_id = 1 AND item_id = 'old-item'",
+        )
+        .fetch_one(&accounts)
+        .await
+        .expect("count old item aliases");
+        assert_eq!(aliases, 1);
+
+        assert!(state
+            .claim_delivery_auto_relist_attempt(1, 10_000, 600_000)
+            .await
+            .expect("claim first auto-relist attempt"));
+        assert!(!state
+            .claim_delivery_auto_relist_attempt(1, 10_001, 600_000)
+            .await
+            .expect("reject duplicate auto-relist attempt during cooldown"));
     }
 }

@@ -111,13 +111,13 @@ impl AppConfig {
             Ok(value) => parse_socket_addr("APP_BIND_ADDR", &value)?,
             Err(_) => defaults.bind_addr,
         };
-        if !bind_addr.ip().is_loopback() {
-            return Err(ConfigError::InvalidBindAddr {
-                key: "APP_BIND_ADDR",
-                value: bind_addr.to_string(),
-                message: "the no-auth app may only bind to a loopback address".to_string(),
-            });
-        }
+        let allow_public_bind = env::var("APP_ALLOW_PUBLIC_BIND").ok().is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        });
+        validate_bind_addr(bind_addr, allow_public_bind)?;
 
         let sqlite = SqliteConfig::from_env(&defaults.sqlite)?;
         let xianyu = XianyuConfig::from_env(&defaults.xianyu);
@@ -130,6 +130,17 @@ impl AppConfig {
             xianyu,
         })
     }
+}
+
+fn validate_bind_addr(bind_addr: SocketAddr, allow_public_bind: bool) -> Result<(), ConfigError> {
+    if !bind_addr.ip().is_loopback() && !allow_public_bind {
+        return Err(ConfigError::InvalidBindAddr {
+                key: "APP_BIND_ADDR",
+                value: bind_addr.to_string(),
+                message: "non-loopback binding requires APP_ALLOW_PUBLIC_BIND=true; this exposes an unauthenticated management API".to_string(),
+            });
+    }
+    Ok(())
 }
 
 impl Default for SqliteConfig {
@@ -315,4 +326,23 @@ fn db_path_from_env(key: &'static str, data_dir: &Path, filename: &str) -> Optio
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(data_dir.join(filename)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_bind_addr;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn loopback_bind_does_not_require_public_opt_in() {
+        let addr: SocketAddr = "127.0.0.1:3000".parse().unwrap();
+        assert!(validate_bind_addr(addr, false).is_ok());
+    }
+
+    #[test]
+    fn public_bind_requires_explicit_opt_in() {
+        let addr: SocketAddr = "0.0.0.0:3000".parse().unwrap();
+        assert!(validate_bind_addr(addr, false).is_err());
+        assert!(validate_bind_addr(addr, true).is_ok());
+    }
 }

@@ -46,6 +46,8 @@ export interface Account {
   next_refresh_in?: number;
   security_score?: number;
   security_score_updated_at?: number;
+  supportMultiSku?: boolean | null;
+  multiSkuCapabilityCheckedAt?: number | null;
   // Business metrics
   fish_power?: number;
   coin_balance?: number;
@@ -579,6 +581,11 @@ export interface DeliveryConfiguration {
   poolTags?: string[];
   fixedPoolTag?: string;
   fixedPoolTags?: string[];
+  itemAliases?: string[];
+  autoRelistEnabled?: boolean;
+  autoRelistQuantity?: number;
+  autoRelistLastAttemptAt?: number;
+  autoRelistLastError?: string;
   availableCardCount: number;
   product: DeliveryProduct;
   createdAt: number;
@@ -599,6 +606,7 @@ export interface SaveDeliveryConfigurationPayload {
   oneTimeEnabled?: boolean;
   cards?: string[];
   enabled?: boolean;
+  autoRelistEnabled?: boolean;
 }
 
 export interface UpdateDeliveryConfigurationPayload {
@@ -608,6 +616,7 @@ export interface UpdateDeliveryConfigurationPayload {
   oneTimeEnabled?: boolean;
   cards?: string[];
   enabled?: boolean;
+  autoRelistEnabled?: boolean;
 }
 
 export interface DeliveryRunSummary {

@@ -1,0 +1,31 @@
+services:
+  yuguanjia:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: yuguanjia-community:local
+    init: true
+    restart: unless-stopped
+    environment:
+      APP_BIND_ADDR: 0.0.0.0:3000
+      APP_ALLOW_PUBLIC_BIND: "true"
+      APP_DATA_DIR: /data
+      FRONTEND_STATIC_DIR: /app/static
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    volumes:
+      - yuguanjia_data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  yuguanjia_data:

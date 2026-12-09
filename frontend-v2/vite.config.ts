@@ -100,14 +100,16 @@ function sealFrontendProtocolLiterals() {
 
 export default defineConfig(({ mode }) => {
   const isProduction = mode === 'production'
+  const isWebBuild = process.env.YUGUANJIA_WEB_BUILD === '1'
   const outDir = process.env.YUGUANJIA_STATIC_DIR || process.env.RELEASE_FRONTEND_DIST_DIR || '../static'
+  const base = isProduction && process.env.YUGUANJIA_WEB_BUILD !== '1' ? './' : '/'
 
   return {
-    base: isProduction ? './' : '/',
+    base,
     plugins: [
       react(),
       tailwindcss(),
-      sealFrontendProtocolLiterals(),
+      ...(!isWebBuild ? [sealFrontendProtocolLiterals()] : []),
     ],
     resolve: {
       alias: {

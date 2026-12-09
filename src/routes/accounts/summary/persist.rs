@@ -610,6 +610,11 @@ pub(crate) fn account_row_to_value(row: sqlx::sqlite::SqliteRow) -> Value {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let support_multi_sku = extra.get("supportMultiSku").and_then(Value::as_bool);
+    let multi_sku_capability_checked_at = extra
+        .get("multiSkuCapabilityCheckedAt")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
     let profile_cache = extra
         .get("editable_profile_cache")
         .and_then(Value::as_object)
@@ -703,6 +708,8 @@ pub(crate) fn account_row_to_value(row: sqlx::sqlite::SqliteRow) -> Value {
         "displayNick": display_nick,
         "snsNick": display_nick,
         "avatar": avatar,
+        "supportMultiSku": support_multi_sku,
+        "multiSkuCapabilityCheckedAt": multi_sku_capability_checked_at,
         "status": derived_status,
         "raw_status": raw_status,
         "has_h5_tk": cookies.contains_key("_m_h5_tk") || !row.get::<String, _>("token").trim().is_empty(),

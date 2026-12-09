@@ -43,7 +43,7 @@ const ACTIONS = [
   { value: 'coin_signin', label: '定时闲鱼币签到' },
   { value: 'coin_tasks', label: '定时完成闲鱼币任务' },
   { value: 'exposure_tasks', label: '定时曝光任务' },
-  { value: 'coin_promotion', label: '定时抢闲鱼币推广', needsSingleItem: true, needsCoinCost: true },
+  { value: 'coin_promotion', label: '定时抢闲鱼币推广' },
   { value: 'exposure_promotion', label: '定时曝光推广', needsSingleItem: true, needsExposure: true },
 ]
 
@@ -187,6 +187,13 @@ function promotionItemIdOf(record) {
     || pickString(detail, ['itemId', 'item_id'], '')
 }
 
+function isCoinPromotionActive(record) {
+  const endTime = Number(record?.endTime || 0)
+  if (endTime > 0) return (endTime > 10_000_000_000 ? endTime / 1000 : endTime) > Date.now() / 1000
+  const status = String(record?.status || record?.promotionStatus || '').toLowerCase()
+  return ['推广中', '进行中', '执行中', 'active', 'running', 'ongoing'].some((value) => status.includes(value))
+}
+
 function packageLabel(pkg) {
   const promotionNum = pickString(pkg, ['promotionNum', 'exposureNum', 'maxPageView'], '')
   const cost = pickNumber(pkg, ['costCoinNum', 'cost', 'coinNum', 'nowPrice'], '')
@@ -317,18 +324,23 @@ export default function OtherAutomationPage() {
         if (selectedAction.value === 'coin_promotion') {
           try {
             const page = await getPromotionPage(uid, 1, 50, { timeoutMs: 8000, timeoutMessage: '已购推广加载超时' })
-            nextPromoted[uid] = getPromotionRecordList(page).map((record) => promotionItemIdOf(record)).filter(Boolean)
+            nextPromoted[uid] = getPromotionRecordList(page)
+              .filter(isCoinPromotionActive)
+              .map((record) => promotionItemIdOf(record))
+              .filter(Boolean)
           } catch {
             nextPromoted[uid] = []
           }
-          for (const item of validItems.slice(0, 12)) {
+          const nextItem = validItems.find((item) => {
             const itemId = itemIdOf(item)
-            if (!itemId || nextPromoted[uid].includes(itemId)) continue
+            return itemId && !nextPromoted[uid].includes(itemId)
+          })
+          if (nextItem) {
             try {
-              const view = await getPromotionView(uid, itemId, { timeoutMs: 8000, timeoutMessage: '推广套餐加载超时' })
-              nextPackages[`${uid}:${itemId}`] = getPromotionPackages(asRecord(unwrapMtopData(view)))
+              const view = await getPromotionView(uid, itemIdOf(nextItem), { timeoutMs: 8000, timeoutMessage: '推广套餐加载超时' })
+              nextPackages[`${uid}:__pool__`] = getPromotionPackages(asRecord(unwrapMtopData(view)))
             } catch {
-              nextPackages[`${uid}:${itemId}`] = []
+              nextPackages[`${uid}:__pool__`] = []
             }
           }
         }
@@ -369,6 +381,25 @@ export default function OtherAutomationPage() {
       setExposureBlockedItemIdsByUid(nextExposureBlocked)
       setCoinPackagesByKey(nextPackages)
       setExposureAmountsByUid(nextExposureAmounts)
+      if (selectedAction.value === 'coin_promotion') {
+        setForm((current) => {
+          const accountPromotions = { ...(current.accountPromotions || {}) }
+          for (const account of accountsToLoad) {
+            const packages = nextPackages[`${account.uid}:__pool__`] || []
+            const selection = accountPromotions[account.uid] || {}
+            if (packages.length && !selection.promotionNum) {
+              const pkg = packages[0]
+              accountPromotions[account.uid] = {
+                ...selection,
+                promotionNum: String(pkg.promotionNum ?? ''),
+                costCoinNum: Number(pkg.costCoinNum ?? pkg.cost ?? pkg.coinNum ?? 0),
+                expectedCostCoinNum: Number(pkg.costCoinNum ?? pkg.cost ?? pkg.coinNum ?? 0),
+              }
+            }
+          }
+          return { ...current, accountPromotions }
+        })
+      }
     } catch (error) {
       notify.error(error?.message || '推广配置加载失败')
     } finally {
@@ -385,14 +416,23 @@ export default function OtherAutomationPage() {
   function buildConfig() {
     if (form.action === 'batch_reduce_price' || form.action === 'batch_restore_price') return { amount: Number(form.amount) || 0 }
     if (form.action === 'coin_promotion') {
-      return {
-        frequency: DAILY_FREQUENCY,
-        accountPromotions: form.accountPromotions || {},
-        itemId: form.itemId.trim(),
-        costCoinNum: Number(form.costCoinNum) || 0,
-        expectedCostCoinNum: Number(form.costCoinNum) || 0,
-        ...(form.promotionNum.trim() ? { promotionNum: form.promotionNum.trim() } : {}),
-      }
+      const accountPromotions = Object.fromEntries(scheduleAccounts.flatMap((account) => {
+        const selection = (form.accountPromotions || {})[account.uid]
+        const packages = coinPackagesByKey[`${account.uid}:__pool__`] || []
+        const selectedPackage = packages.find((pkg) => String(pkg.promotionNum ?? '') === String(selection?.promotionNum ?? '')) || packages[0]
+        const promotedIds = new Set(coinPromotedItemIdsByUid[account.uid] || [])
+        const hasEligibleItem = (promotionItemsByUid[account.uid] || []).some((item) => {
+          const itemId = itemIdOf(item)
+          return itemId && !promotedIds.has(itemId)
+        })
+        if (!hasEligibleItem || !selectedPackage) return []
+        return [[account.uid, {
+          promotionNum: String(selectedPackage.promotionNum ?? ''),
+          costCoinNum: Number(selectedPackage.costCoinNum ?? selectedPackage.cost ?? selectedPackage.coinNum ?? 0),
+          expectedCostCoinNum: Number(selectedPackage.costCoinNum ?? selectedPackage.cost ?? selectedPackage.coinNum ?? 0),
+        }]]
+      }))
+      return { frequency: DAILY_FREQUENCY, accountPromotions }
     }
     if (form.action === 'exposure_promotion') {
       return {
@@ -409,7 +449,28 @@ export default function OtherAutomationPage() {
 
   async function submit() {
     const taskName = actionMeta(form.action).label
-    if (selectedAction.value === 'coin_promotion' || selectedAction.value === 'exposure_promotion') {
+    if (selectedAction.value === 'coin_promotion') {
+      if (promotionLoading) return notify.error('商品信息仍在加载，请稍后再保存')
+      const eligibleAccounts = scheduleAccounts.filter((account) => {
+        const promotedIds = new Set(coinPromotedItemIdsByUid[account.uid] || [])
+        return (promotionItemsByUid[account.uid] || []).some((item) => {
+          const itemId = itemIdOf(item)
+          return itemId && !promotedIds.has(itemId)
+        })
+      })
+      const missing = eligibleAccounts.find((account) => !(coinPackagesByKey[`${account.uid}:__pool__`] || []).length)
+      if (missing) {
+        emitActionLog({
+          module: 'other-automation',
+          action: 'save_schedule_validation',
+          outcome: 'warn',
+          message: '保存抢闲鱼币推广任务失败：可推广账号没有可用套餐',
+          context: { action: selectedAction.value, missingUid: missing.uid },
+          promoteToIncident: false,
+        })
+        return notify.error(`账号 ${missing.nick || missing.uid} 当前没有可用推广档位`)
+      }
+    } else if (selectedAction.value === 'exposure_promotion') {
       const missing = scheduleAccounts.find((account) => !((form.accountPromotions || {})[account.uid]?.itemId))
       if (missing) {
         emitActionLog({
@@ -465,8 +526,10 @@ export default function OtherAutomationPage() {
       timezone: 'Asia/Shanghai',
       accountScope: form.accountScope,
       accountUids: selectedUids(),
-      itemScope: selectedAction.needsSingleItem ? 'selected' : form.itemScope,
-      itemIds: selectedAction.needsSingleItem
+      itemScope: selectedAction.value === 'coin_promotion' ? 'all' : selectedAction.needsSingleItem ? 'selected' : form.itemScope,
+      itemIds: selectedAction.value === 'coin_promotion'
+        ? []
+        : selectedAction.needsSingleItem
         ? [form.itemId.trim()]
         : form.itemIdsText.split(/\n|,/).map((value) => value.trim()).filter(Boolean),
       config: buildConfig(),
@@ -934,7 +997,7 @@ function PromotionAccountPicker({
     <div className="grid gap-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-          每个账号只能选择一个商品，已在推广中的商品不会展示。
+          {isCoin ? '只需选择账号。系统按商品顺序每天推广一个未在推广中的在售商品，无商品账号会自动跳过。' : '每个账号只能选择一个商品，已在推广中的商品不会展示。'}
         </span>
         <button type="button" className="btn-secondary btn-sm" onClick={onRefresh} disabled={loading}>
           {loading ? '加载中' : '刷新商品'}
@@ -950,11 +1013,15 @@ function PromotionAccountPicker({
         const selected = selections[uid] || {}
         const selectedItemId = selected.itemId || ''
         const selectedItem = availableItems.find((item) => itemIdOf(item) === selectedItemId)
-        const packageKey = `${uid}:${selectedItemId}`
+        const packageKey = isCoin ? `${uid}:__pool__` : `${uid}:${selectedItemId}`
         const coinPackages = coinPackagesByKey[packageKey] || []
         const exposureAmounts = exposureAmountsByUid[uid] || []
         const selectedPackage = coinPackages.find((pkg) => String(pkg.promotionNum ?? '') === String(selected.promotionNum ?? '')) || coinPackages[0]
         const selectedExposure = String(selected.exposureNum || pickNumber(exposureAmounts[0], ['exposureNum', 'amount', 'num'], '100'))
+        const skipCoinAccount = isCoin && !loading && availableItems.length === 0
+        const skipReason = (itemsByUid[uid] || []).length === 0
+          ? '没有在售商品，将自动跳过'
+          : '在售商品均已参加推广，将自动跳过'
 
         return (
           <div key={uid} className="rounded-[12px] border p-3" style={{ borderColor: 'var(--border-light)', background: 'rgba(255,255,255,0.58)' }}>
@@ -968,7 +1035,15 @@ function PromotionAccountPicker({
               </span>
             </div>
             <div className="grid gap-2">
-              <select
+              {isCoin ? (
+                <div className="rounded-[10px] border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--border-light)', background: 'var(--surface-soft)', color: 'var(--text-secondary)' }}>
+                  待推广 {availableItems.length} 个商品；每天自动选择一个，已在推广中的商品会跳过。
+                </div>
+              ) : skipCoinAccount ? (
+                <div className="rounded-[10px] border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--border-light)', background: 'var(--surface-soft)', color: 'var(--text-secondary)' }}>
+                  {skipReason}
+                </div>
+              ) : <select
                 className="input w-full"
                 value={selectedItemId}
                 onChange={(event) => {
@@ -999,7 +1074,7 @@ function PromotionAccountPicker({
                     </option>
                   )
                 })}
-              </select>
+              </select>}
 
               {selectedItem ? (
                 <div className="flex items-center gap-2 rounded-[10px] border px-2 py-2" style={{ borderColor: 'var(--border-light)', background: 'var(--surface-card-strong)' }}>
@@ -1013,23 +1088,10 @@ function PromotionAccountPicker({
                 </div>
               ) : null}
 
-              {isCoin && selectedItemId ? (
-                <select
-                  className="input w-full"
-                  value={String(selected.promotionNum || selectedPackage?.promotionNum || '')}
-                  onChange={(event) => {
-                    const next = coinPackages.find((pkg) => String(pkg.promotionNum ?? '') === event.target.value)
-                    onChange(uid, {
-                      promotionNum: event.target.value,
-                      costCoinNum: Number(next?.costCoinNum ?? next?.cost ?? next?.coinNum ?? 0),
-                      expectedCostCoinNum: Number(next?.costCoinNum ?? next?.cost ?? next?.coinNum ?? 0),
-                    })
-                  }}
-                >
-                  {coinPackages.length ? coinPackages.map((pkg, index) => (
-                    <option key={`${pkg.promotionNum ?? index}`} value={String(pkg.promotionNum ?? '')}>{packageLabel(pkg)}</option>
-                  )) : <option value="">暂无可用推广套餐</option>}
-                </select>
+              {isCoin ? (
+                <div className="rounded-[10px] border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--border-light)', background: 'var(--surface-soft)', color: 'var(--text-secondary)' }}>
+                  {selectedPackage ? `自动使用默认档位：${packageLabel(selectedPackage)}` : loading ? '正在读取默认推广档位…' : '当前没有可用推广档位'}
+                </div>
               ) : null}
 
               {!isCoin && selectedItemId ? (

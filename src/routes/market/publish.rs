@@ -419,6 +419,7 @@ pub(super) fn build_wx_publish_payload(
         "publishScene": "wxMainPublish",
         "itemTypeStr": "b",
         "simpleItem": simple_item,
+        "quantity": payload.quantity.max(1).to_string(),
         "defaultPrice": false,
         "imageInfoDOList": build_image_info_list(&payload.image_urls, true),
         "itemTextDTO": {

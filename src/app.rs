@@ -93,7 +93,8 @@ fn redacted_uri_for_log(uri: &Uri) -> String {
     }
 }
 
-/// The no-auth local API is available only to the packaged Tauri WebView.
+/// Same-origin browser requests work without CORS; desktop WebViews are the
+/// only cross-origin clients allowed to use the embedded local API.
 fn build_cors_layer() -> CorsLayer {
     use axum::http::{HeaderName, Method};
 
