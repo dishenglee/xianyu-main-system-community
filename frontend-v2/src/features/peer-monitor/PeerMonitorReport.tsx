@@ -39,7 +39,7 @@ export function PeerMonitorReport({ targets }: { targets: TargetOption[] }) {
       <div className="min-w-0">
         <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text-main)' }}>累计变化分析</h2>
         <p className="mt-1 text-[11px] leading-5" style={{ color: 'var(--text-secondary)' }}>
-          {report?.scope.trackedSince
+      {report?.scope.trackedSince
             ? `监控数据自 ${formatReportDate(report.scope.trackedSince, report.scope.timezone)} 起；此前历史未纳入监控，不代表完整历史。`
             : '累计数据仅覆盖已开始监控后的记录，不包含监控开始前的历史。'}
         </p>
@@ -72,8 +72,14 @@ export function PeerMonitorReport({ targets }: { targets: TargetOption[] }) {
     {error ? <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-[12px]" style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger-text)' }}><AlertCircle className="h-4 w-4 shrink-0" />{error}<button type="button" className="ml-auto underline" onClick={retry}>重试</button></div> : null}
     {loading && !report ? <div className="py-8 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}><RefreshCw className="mr-1 inline h-4 w-4 animate-spin" />正在加载累计报告…</div> : null}
     {!error && report ? <>
-      <div className="grid gap-3 xl:grid-cols-2"><BreakdownPanel report={report} /><TrendPanel report={report} days={days} /></div>
-      <div className="grid gap-3 xl:grid-cols-2"><RankingPanel title="累计变化最多的账号" kind="account" rows={report.accountRanking} /><RankingPanel title="累计变化最多的商品" kind="item" rows={report.itemRanking} /></div>
+      <div className="grid gap-3 xl:grid-cols-2">
+        <BreakdownPanel report={report} />
+        <TrendPanel report={report} days={days} />
+      </div>
+      <div className="grid gap-3 xl:grid-cols-2">
+        <RankingPanel title="累计变化最多的账号" kind="account" rows={report.accountRanking} />
+        <RankingPanel title="累计变化最多的商品" kind="item" rows={report.itemRanking} />
+      </div>
       <EventList report={report} loading={loading} page={page} onPage={changePage} />
     </> : null}
   </section>
@@ -85,24 +91,28 @@ function Metric({ label, value, detail }: { label: string; value?: number; detai
 
 function BreakdownPanel({ report }: { report: PeerMonitorReportData }) {
   const max = Math.max(1, ...report.typeBreakdown.map(entry => entry.count))
-  return <section className="min-w-0 rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)' }}><h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-main)' }}>累计变化类型分布</h3>
+  return <section className="min-w-0 rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)' }}>
+    <h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-main)' }}>累计变化类型分布</h3>
     {report.typeBreakdown.length ? <div className="mt-3 space-y-2">{report.typeBreakdown.map(entry => <div key={entry.type} className="grid grid-cols-[82px_minmax(0,1fr)_42px] items-center gap-2 text-[10px]"><span className="truncate" style={{ color: 'var(--text-secondary)' }}>{eventMeta(entry.type).label}</span><div className="h-2 overflow-hidden rounded-full" style={{ background: 'var(--surface-control)' }}><div className="h-full rounded-full" style={{ width: `${Math.max(4, entry.count / max * 100)}%`, background: 'var(--primary)' }} /></div><span className="text-right tabular-nums" style={{ color: 'var(--text-main)' }}>{entry.count}</span></div>)}</div> : <PanelEmpty>当前没有类型统计</PanelEmpty>}
   </section>
 }
 
 function TrendPanel({ report, days }: { report: PeerMonitorReportData; days: PeerMonitorReportDays }) {
   const max = Math.max(1, ...report.trend.map(entry => entry.count))
-  return <section className="min-w-0 rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)' }}><h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-main)' }}>{days === 'all' ? '累计月度趋势' : '区间变化趋势'}</h3>
+  return <section className="min-w-0 rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)' }}>
+    <h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-main)' }}>{days === 'all' ? '累计月度趋势' : '区间变化趋势'}</h3>
     {report.trend.length ? <div className="mt-3 overflow-x-auto pb-1"><div className="flex h-28 min-w-[560px] items-end gap-1 border-b px-1" style={{ borderColor: 'var(--border-subtle)' }}>{report.trend.map(point => <div key={point.period} className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1" title={`${point.period} · ${point.count} 条`}><span className="text-[9px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>{point.count || ''}</span><div className="w-full max-w-4 rounded-t-sm" style={{ height: `${Math.max(point.count ? 6 : 1, point.count / max * 66)}%`, background: point.count ? 'var(--primary)' : 'var(--surface-control)' }} /><span className="w-full truncate text-center text-[8px]" style={{ color: 'var(--text-tertiary)' }}>{compactPeriodLabel(point.period, days)}</span></div>)}</div></div> : <PanelEmpty>当前区间没有趋势数据</PanelEmpty>}
   </section>
 }
 
 function RankingPanel({ title, kind, rows }: { title: string; kind: 'account' | 'item'; rows: PeerMonitorReportData['accountRanking'] | PeerMonitorReportData['itemRanking'] }) {
-  return <section className="min-w-0 rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)' }}><h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-main)' }}>{title}</h3>
+  return <section className="min-w-0 rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)' }}>
+    <h3 className="text-[12px] font-semibold" style={{ color: 'var(--text-main)' }}>{title}</h3>
     {rows.length ? <ol className="mt-2 divide-y" style={{ borderColor: 'var(--border-subtle)' }}>{rows.slice(0, 10).map((row, index) => {
       const label = kind === 'account' ? (row as PeerMonitorReportData['accountRanking'][number]).sellerName : (row as PeerMonitorReportData['itemRanking'][number]).title
+      const lastEventAt = row.lastEventAt
       const key = kind === 'account' ? (row as PeerMonitorReportData['accountRanking'][number]).targetId : `${row.targetId}:${(row as PeerMonitorReportData['itemRanking'][number]).itemId}`
-      return <li key={key} className="flex min-w-0 items-center gap-2 py-2 text-[11px]"><span className="w-5 shrink-0 text-center tabular-nums" style={{ color: 'var(--text-tertiary)' }}>{index + 1}</span><span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-main)' }}>{label || (kind === 'account' ? '未命名账号' : '未命名商品')}</span><span className="shrink-0 tabular-nums font-medium" style={{ color: 'var(--text-main)' }}>{row.eventCount} 条</span><span className="hidden shrink-0 text-[9px] sm:block" style={{ color: 'var(--text-tertiary)' }}>最近 {reportDateTime(row.lastEventAt)}</span></li>
+      return <li key={key} className="flex min-w-0 items-center gap-2 py-2 text-[11px]"><span className="w-5 shrink-0 text-center tabular-nums" style={{ color: 'var(--text-tertiary)' }}>{index + 1}</span><span className="min-w-0 flex-1 truncate" style={{ color: 'var(--text-main)' }}>{label || (kind === 'account' ? '未命名账号' : '未命名商品')}</span><span className="shrink-0 tabular-nums font-medium" style={{ color: 'var(--text-main)' }}>{row.eventCount} 条</span><span className="hidden shrink-0 text-[9px] sm:block" style={{ color: 'var(--text-tertiary)' }}>最近 {reportDateTime(lastEventAt)}</span></li>
     })}</ol> : <PanelEmpty>暂无累计排行数据</PanelEmpty>}
   </section>
 }

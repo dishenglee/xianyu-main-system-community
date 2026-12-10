@@ -44,10 +44,12 @@ cargo run
 ## Docker Web 管理页
 
 ```sh
-docker compose up -d --build
+docker compose pull && docker compose up -d
 ```
 
 默认映射 `3000` 端口，可用 `WEB_PORT` 修改；应用数据持久化在 Docker 命名卷 `yuguanjia_data`。部署后通过 `http://服务器地址:端口` 打开管理页面。该社区版 Web 管理页没有登录，因此端口公开时任何人都能操作实例及其账号数据；不要把它放到不受信任的公网，至少应在反向代理层配置 HTTPS 和网络访问限制。
+
+底栏显示 Docker 实例实际运行的 `Cargo.toml` 版本号和提交 SHA。GitHub Actions 在每次推送社区仓库 `main` 后构建并发布 arm64 容器镜像；144 每 60 秒检查提交及镜像构建结果，然后拉取并启动对应镜像。只有本地 commit 未 push 时不会触发更新。健康检查失败则回滚到上一提交。配置说明见 [144 自动更新](deploy/144/README.md)。
 
 完整启动、备份和网络访问说明见 [Docker 部署文档](docs/docker-deployment.md)。
 

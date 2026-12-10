@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.yuguanjia.community.autoupdate</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/dsagi/yuguanjia-community-docker/source/deploy/144/update-community-app.sh</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/dsagi/Library/Logs/yuguanjia-community/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/dsagi/Library/Logs/yuguanjia-community/launchd.err.log</string>
+</dict>
+</plist>

@@ -13,6 +13,21 @@ export type PeerMonitorTarget = {
   lastChangeAt?: string | null
   lastError?: string | null
   changeCountToday?: number | null
+  accountEnforcementStatus?: 'normal' | 'disposed' | 'unknown'
+  enforcementRawResponse?: string
+  enforcementFirstDetectedAt?: number | null
+  enforcementRecoveredAt?: number | null
+  enforcementCurrentDurationSeconds?: number
+  enforcementEpisodeCount?: number
+  enforcementTotalDurationSeconds?: number
+  enforcementHistory?: PeerMonitorEnforcementEpisode[]
+}
+
+export type PeerMonitorEnforcementEpisode = {
+  firstDetectedAt: number
+  recoveredAt: number | null
+  rawResponse: string
+  durationSeconds: number
 }
 
 export type PeerMonitorEvent = {
@@ -34,17 +49,60 @@ export type PeerMonitorTargetDetail = PeerMonitorTarget & {
 export type PeerMonitorReportDays = 30 | 90 | 'all'
 
 export type PeerMonitorReport = {
-  scope: { days: PeerMonitorReportDays; trackedSince: number | null; generatedAt: number; timezone: string }
-  summary: { targetCount: number; activeTargetCount: number; allTimeChanges: number; rangeChanges: number; previousRangeChanges: number; trackedDays: number }
+  scope: {
+    days: PeerMonitorReportDays
+    trackedSince: number | null
+    generatedAt: number
+    timezone: string
+  }
+  summary: {
+    targetCount: number
+    activeTargetCount: number
+    allTimeChanges: number
+    rangeChanges: number
+    previousRangeChanges: number
+    trackedDays: number
+  }
   typeBreakdown: Array<{ type: string; count: number }>
   trend: Array<{ period: string; count: number }>
-  accountRanking: Array<{ targetId: number; sellerId: string; sellerName: string; eventCount: number; lastEventAt: number | null }>
-  itemRanking: Array<{ targetId: number; itemId: string; title: string; eventCount: number; lastEventAt: number | null }>
-  events: Array<{ id: string; targetId: number; sellerId: string; sellerName: string; type: string; title: string; summary: string; entityType: string; entityId: string; previous: unknown; current: unknown; createdAt: number }>
+  accountRanking: Array<{
+    targetId: number
+    sellerId: string
+    sellerName: string
+    eventCount: number
+    lastEventAt: number | null
+  }>
+  itemRanking: Array<{
+    targetId: number
+    itemId: string
+    title: string
+    eventCount: number
+    lastEventAt: number | null
+  }>
+  events: Array<{
+    id: string
+    targetId: number
+    sellerId: string
+    sellerName: string
+    type: string
+    title: string
+    summary: string
+    entityType: string
+    entityId: string
+    previous: unknown
+    current: unknown
+    createdAt: number
+  }>
   pagination: { page: number; pageSize: number; total: number; totalPages: number }
 }
 
-export type PeerMonitorReportQuery = { days: PeerMonitorReportDays; page: number; pageSize: number; targetId?: number; eventType?: string }
+export type PeerMonitorReportQuery = {
+  days: PeerMonitorReportDays
+  page: number
+  pageSize: number
+  targetId?: number
+  eventType?: string
+}
 
 /**
  * Peer monitor API contract. The backend owns target identity resolution and

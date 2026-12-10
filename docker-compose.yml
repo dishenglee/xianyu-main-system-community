@@ -1,9 +1,6 @@
 services:
   yuguanjia:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: yuguanjia-community:local
+    image: ghcr.io/dishenglee/xianyu-main-system-community:${YUGUANJIA_IMAGE_TAG:-latest}
     init: true
     restart: unless-stopped
     environment:

@@ -7,11 +7,14 @@ RUN YUGUANJIA_WEB_BUILD=1 npm run build
 
 FROM rust:1.90-bookworm AS backend
 WORKDIR /workspace
+ARG YUGUANJIA_GIT_SHA=unknown
+ENV YUGUANJIA_GIT_SHA=${YUGUANJIA_GIT_SHA}
 COPY . ./
 COPY --from=frontend /workspace/static ./static
 RUN cargo build --locked --release --bin xianyu-rust-backend-full
 
 FROM debian:bookworm-slim AS runtime
+ARG YUGUANJIA_GIT_SHA=unknown
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
@@ -24,7 +27,8 @@ COPY --from=backend --chown=65532:65532 /workspace/static /app/static
 ENV APP_BIND_ADDR=0.0.0.0:3000 \
     APP_ALLOW_PUBLIC_BIND=true \
     APP_DATA_DIR=/data \
-    FRONTEND_STATIC_DIR=/app/static
+    FRONTEND_STATIC_DIR=/app/static \
+    YUGUANJIA_GIT_SHA=${YUGUANJIA_GIT_SHA}
 
 WORKDIR /app
 USER 65532:65532

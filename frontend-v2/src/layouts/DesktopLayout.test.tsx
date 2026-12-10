@@ -5,10 +5,14 @@ import { DesktopLayout } from './DesktopLayout'
 
 const {
   checkAppUpdateMock,
+  getRuntimeVersionInfoMock,
   getAppVersionInfoMock,
+  isTauriRuntimeMock,
   installAppUpdateMock,
   requestAppRestartMock,
 } = vi.hoisted(() => ({
+  isTauriRuntimeMock: vi.fn(() => true),
+  getRuntimeVersionInfoMock: vi.fn(async () => ({ version: '0.2.5', git_sha: 'abcdef123456789' })),
   checkAppUpdateMock: vi.fn(async () => ({
     configured: true,
     policy_configured: true,
@@ -51,8 +55,16 @@ vi.mock('../features/update/api', () => ({
   requestAppRestart: requestAppRestartMock,
 }))
 
+vi.mock('../tauriRuntime', () => ({
+  isTauriRuntime: isTauriRuntimeMock,
+}))
+
+vi.mock('../api/health', () => ({
+  getRuntimeVersionInfo: getRuntimeVersionInfoMock,
+}))
+
 vi.mock('../store/authStore', () => ({
-  useAuthStore: (selector: any) => selector({ clearAuth: vi.fn() }),
+  useAuthStore: (selector: (state: { clearAuth: () => void }) => unknown) => selector({ clearAuth: vi.fn() }),
 }))
 
 vi.mock('../components/CommandPalette', () => ({
@@ -179,5 +191,29 @@ describe('DesktopLayout', () => {
       expect(installAppUpdateMock).toHaveBeenCalledWith({ targetVersion: '0.1.3' })
       expect(requestAppRestartMock).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('shows the Docker runtime version and build SHA without calling the Tauri updater', async () => {
+    isTauriRuntimeMock.mockReturnValueOnce(false)
+    checkAppUpdateMock.mockClear()
+
+    render(
+      <MemoryRouter initialEntries={['/accounts']}>
+        <Routes>
+          <Route element={<DesktopLayout />}>
+            <Route path="/accounts" element={<div>accounts page</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('button', { name: '当前版本 V0.2.5，构建 abcdef1' })).toBeTruthy()
+    expect(getRuntimeVersionInfoMock).toHaveBeenCalledTimes(1)
+    expect(checkAppUpdateMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '当前版本 V0.2.5，构建 abcdef1' }))
+    expect(screen.getByText('服务端版本 v0.2.5')).toBeTruthy()
+    expect(screen.getByText('Docker 服务端运行版本')).toBeTruthy()
+    expect(screen.queryByText('当前已是最新版本')).toBeNull()
   })
 })

@@ -27,7 +27,10 @@ export function formatReportDate(value: number | string | null | undefined, time
   const date = new Date(Number.isFinite(numeric) && numeric > 0 ? numeric * 1000 : String(value))
   if (Number.isNaN(date.getTime())) return value
   try {
-    return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', ...(timezone ? { timeZone: timezone } : {}) }).format(date)
+    return new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      ...(timezone ? { timeZone: timezone } : {}),
+    }).format(date)
   } catch {
     return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
   }

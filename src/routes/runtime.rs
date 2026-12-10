@@ -10,13 +10,25 @@ use crate::{
 pub(crate) async fn runtime(
     State(state): State<AppState>,
     Extension(identity): Extension<RequestIdentity>,
-) -> Result<Json<RuntimeInspection>, ResponseError> {
+) -> Result<Json<Value>, ResponseError> {
     ensure_admin_or_legacy(&state, &identity)?;
-    Ok(Json(
-        state
-            .runtime()
-            .inspection(state.config().service_name.clone()),
-    ))
+    let inspection: RuntimeInspection = state
+        .runtime()
+        .inspection(state.config().service_name.clone());
+    let mut value = serde_json::to_value(inspection).unwrap_or_else(|_| json!({}));
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "git_sha".to_string(),
+            json!(
+                std::env::var("YUGUANJIA_GIT_SHA").unwrap_or_else(|_| option_env!(
+                    "YUGUANJIA_GIT_SHA"
+                )
+                .unwrap_or("unknown")
+                .to_string())
+            ),
+        );
+    }
+    Ok(Json(value))
 }
 
 pub(crate) async fn runtime_profile(

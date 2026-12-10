@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Activity, ArrowLeft, Clock3, Package, Pause, Play, RefreshCw, Star, UserRound, type LucideIcon } from 'lucide-react'
+import { Activity, AlertCircle, ArrowLeft, Clock3, Package, Pause, Play, RefreshCw, Star, UserRound, type LucideIcon } from 'lucide-react'
 import { getPeerMonitorTarget, refreshPeerMonitorTarget, updatePeerMonitorTarget } from '../../api/peerMonitor'
 import { EmptyState } from '../../components/EmptyState'
 import { SafeRemoteImage } from '../messages/SafeRemoteImage'
@@ -48,18 +48,61 @@ export default function PeerMonitorTargetDetailPage() {
   const sellerName = valueOf(target, 'sellerNick', 'sellerName', 'nickname') || '同行账号'
   const area = valueOf(target, 'area', 'location')
   const summary = valueOf(target, 'sellerSummary')
+  const enforcementHistory = listFromResponse(target, ['enforcementHistory'])
   return <div className="h-full flex flex-col"><PeerMonitorTabs />
     <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6"><div className="mx-auto max-w-6xl space-y-4">
       <Link to="/peer-monitor" className="inline-flex items-center gap-1 text-[12px]" style={{ color: 'var(--text-secondary)' }}><ArrowLeft className="w-3.5 h-3.5" />返回监控数据</Link>
       {error ? <div className="rounded-xl px-3 py-2 text-[12px]" style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger-text)' }}>{error}</div> : null}
       {loading ? <div className="py-24 text-center text-[13px]" style={{ color: 'var(--text-secondary)' }}><RefreshCw className="w-4 h-4 animate-spin inline mr-2" />加载详情…</div> : target ? <>
         <section className="surface-card rounded-2xl p-5 flex flex-col gap-4 md:flex-row md:items-center md:justify-between"><div className="flex min-w-0 items-center gap-3"><Avatar src={valueOf(target, 'sellerAvatar', 'avatar')} name={sellerName} size="w-12 h-12" /><div className="min-w-0"><h1 className="truncate text-[18px] font-semibold" style={{ color: 'var(--text-main)' }}>{sellerName}</h1><p className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>{[area, valueOf(target, 'sellerLevel'), valueOf(target, 'shopLevel')].filter(Boolean).join(' · ') || '账号公开主页'}</p>{summary ? <p className="mt-1 truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{summary}</p> : null}<p className="mt-1 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>最近成功采集 {formatTime(lastSuccessAt)}</p></div></div><div className="flex items-center gap-2"><StatusPill meta={status} /><button type="button" disabled={busy} onClick={() => void toggle()} className="rounded-lg p-2" style={{ color: 'var(--text-secondary)', background: 'var(--surface-control)' }}>{target.status === 'paused' ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}</button><button type="button" disabled={busy} onClick={() => void collect()} className="btn-primary px-3 py-2 text-[12px] inline-flex items-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />立即采集</button></div></section>
+        <EnforcementDetails target={target} history={enforcementHistory} />
         <section className="grid grid-cols-3 gap-3"><Metric icon={Package} label="公开宝贝" value={items.length} /><Metric icon={Activity} label="公开动态" value={timeline.length} /><Metric icon={Star} label="公开评价" value={reviews.length} /></section>
         <section className="surface-card rounded-2xl overflow-hidden"><SectionTitle icon={Package} title="全部公开宝贝" helper="展示最近一次成功采集到的在售公开宝贝。" />{items.length ? <div className="grid grid-cols-2 md:grid-cols-4 gap-px" style={{ background: 'var(--border-subtle)' }}>{items.map((item, index) => <ItemCard key={String(valueOf(item, 'itemId', 'id') || index)} item={item} />)}</div> : <EmptyState icon={Package} title="尚无公开宝贝数据" description="立即采集成功后，将在这里显示同行当前公开在售的宝贝。" />}</section>
         <div className="grid gap-4 lg:grid-cols-2"><section className="surface-card rounded-2xl overflow-hidden"><SectionTitle icon={Activity} title="公开动态" helper="只展示已成功采集到的上架、售出和下架动态。" />{timeline.length ? <div>{timeline.map((entry, index) => <TimelineRow key={String(valueOf(entry, 'eventKey', 'id') || index)} entry={entry} />)}</div> : <EmptyState icon={Activity} title="尚无公开动态" description="该同行没有可展示的已采集动态。" />}</section><section className="surface-card rounded-2xl overflow-hidden"><SectionTitle icon={Star} title="公开评价" helper="仅展示持久化保存的公开评价及其真实商品归属。" />{reviews.length ? <div>{reviews.map((review, index) => <ReviewRow key={String(valueOf(review, 'id', 'rateId') || index)} review={review} />)}</div> : <EmptyState icon={Star} title="尚无公开评价" description="采集到公开评价后会在这里显示。" />}</section></div>
         <div className="grid gap-4 lg:grid-cols-[1.2fr_.8fr]"><section className="surface-card rounded-2xl overflow-hidden"><SectionTitle icon={Activity} title="最近变化" helper="首次采集建立基线；后续比较成功快照后才记录真实变化。" />{events.length ? <div>{events.map((event, index) => <EventRow key={String(valueOf(event, 'id') || index)} event={event} />)}</div> : <EmptyState icon={Activity} title="还没有变化记录" description="下一次成功采集后，如公开资料、宝贝、动态或评价发生变化，会在这里显示。" />}</section><section className="surface-card rounded-2xl overflow-hidden"><SectionTitle icon={Clock3} title="采集记录" helper="每次采集都保留真实结果与已获取的数据数量。" />{runs.length ? <div>{runs.slice(0, 12).map((run, index) => <RunRow key={String(valueOf(run, 'id') || index)} run={run} />)}</div> : <p className="px-4 pb-5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>尚无采集记录。</p>}</section></div>
         {sourceItemId ? <section className="surface-card rounded-2xl p-4"><div className="flex items-center gap-3"><SourceThumbnail source={sourceItem} /><div className="min-w-0"><p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>发现来源</p><p className="mt-1 truncate text-[12px] font-medium" style={{ color: 'var(--text-main)' }}>{valueOf(sourceItem, 'title') || `来源商品 #${sourceItemId}`}</p></div></div></section> : null}
       </> : null}</div></div></div>
+}
+
+function EnforcementDetails({ target, history }: { target: PeerRecord; history: PeerRecord[] }) {
+  const state = valueOf(target, 'accountEnforcementStatus')
+  const rawResponse = valueOf(target, 'enforcementRawResponse')
+  const firstDetectedAt = valueOf(target, 'enforcementFirstDetectedAt')
+  const recoveredAt = valueOf(target, 'enforcementRecoveredAt')
+  const episodes = Number(valueOf(target, 'enforcementEpisodeCount') || 0)
+  const currentDuration = Number(valueOf(target, 'enforcementCurrentDurationSeconds') || 0)
+  const totalDuration = Number(valueOf(target, 'enforcementTotalDurationSeconds') || 0)
+  if (!state && !rawResponse && !history.length) return null
+  const palette = state === 'disposed'
+    ? ['var(--status-danger-bg)', 'var(--status-danger-text)']
+    : state === 'unknown'
+      ? ['var(--status-warning-bg)', 'var(--status-warning-text)']
+      : ['var(--status-success-bg)', 'var(--status-success-text)']
+  const stateLabel = state === 'disposed' ? '账号已被处置' : state === 'unknown' ? '状态未知' : state === 'normal' ? '账号状态正常' : '账号状态未提供'
+  return <section className="surface-card rounded-2xl overflow-hidden" aria-label="账号处置状态记录">
+    <SectionTitle icon={AlertCircle} title="账号状态记录" helper="仅展示采集到的账号状态与原始响应文本，不推断处置原因或期限。" />
+    <div className="space-y-4 p-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px]">
+        <span className="rounded-full px-2.5 py-1 font-medium" style={{ background: palette[0], color: palette[1] }}>{stateLabel}</span>
+        {firstDetectedAt !== null ? <span style={{ color: 'var(--text-secondary)' }}>首次发现 {formatTime(firstDetectedAt)}</span> : null}
+        {recoveredAt !== null ? <span style={{ color: 'var(--text-secondary)' }}>最近恢复 {formatTime(recoveredAt)}</span> : null}
+        {episodes > 0 ? <span style={{ color: 'var(--text-secondary)' }}>处置 {episodes} 次</span> : null}
+        {currentDuration > 0 ? <span style={{ color: 'var(--text-secondary)' }}>当前处置时长 {formatEnforcementDuration(currentDuration)}</span> : null}
+        {totalDuration > 0 ? <span style={{ color: 'var(--text-secondary)' }}>累计处置时长 {formatEnforcementDuration(totalDuration)}</span> : null}
+      </div>
+      {rawResponse ? <div><h3 className="mb-1 text-[10px] font-medium" style={{ color: 'var(--text-secondary)' }}>最近原始响应</h3><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[11px] leading-5" style={{ background: 'var(--surface-soft)', color: 'var(--text-main)' }}>{rawResponse}</pre></div> : null}
+      {history.length ? <div><h3 className="mb-2 text-[11px] font-semibold" style={{ color: 'var(--text-main)' }}>历史处置记录</h3><ol className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>{history.map((episode, index) => <li key={`${String(valueOf(episode, 'firstDetectedAt'))}-${index}`} className="grid gap-2 py-3 text-[11px] sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start"><div><span className="block text-[9px]" style={{ color: 'var(--text-tertiary)' }}>发现时间</span><span style={{ color: 'var(--text-main)' }}>{formatTime(valueOf(episode, 'firstDetectedAt'))}</span></div><div><span className="block text-[9px]" style={{ color: 'var(--text-tertiary)' }}>恢复时间</span><span style={{ color: 'var(--text-main)' }}>{valueOf(episode, 'recoveredAt') !== null ? formatTime(valueOf(episode, 'recoveredAt')) : '未记录'}</span></div><span className="sm:text-right" style={{ color: 'var(--text-secondary)' }}>持续 {formatEnforcementDuration(Number(valueOf(episode, 'durationSeconds') || 0))}</span>{valueOf(episode, 'rawResponse') ? <pre className="col-span-full whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-[10px] leading-4" style={{ background: 'var(--surface-soft)', color: 'var(--text-secondary)' }}>{valueOf(episode, 'rawResponse')}</pre> : null}</li>)}</ol></div> : null}
+    </div>
+  </section>
+}
+
+function formatEnforcementDuration(value: number) {
+  const totalMinutes = Math.floor(Math.max(0, value) / 60)
+  if (totalMinutes < 1) return '不足 1 分钟'
+  const days = Math.floor(totalMinutes / 1440)
+  const hours = Math.floor(totalMinutes % 1440 / 60)
+  const minutes = totalMinutes % 60
+  return [days ? `${days} 天` : '', hours ? `${hours} 小时` : '', minutes && !days ? `${minutes} 分钟` : ''].filter(Boolean).join(' ') || `${totalMinutes} 分钟`
 }
 
 type StatusMeta = ReturnType<typeof statusMeta>

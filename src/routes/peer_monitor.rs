@@ -19,7 +19,8 @@ use crate::{
     models::auth::RequestIdentity,
     routes::{
         accounts::shared::{
-            payload_ret_success, successful_upstream_h5_request, successful_upstream_wx_request,
+            first_ret_string, payload_ret_success, successful_upstream_h5_request,
+            successful_upstream_wx_request,
         },
         error::{ApiResult, ResponseError},
         tenant::{ensure_account_uid_accessible, owner_username_filter},
@@ -193,6 +194,10 @@ fn number(row: &sqlx::sqlite::SqliteRow, name: &str) -> f64 {
     row.try_get::<f64, _>(name).unwrap_or_default()
 }
 
+fn optional_number(row: &sqlx::sqlite::SqliteRow, name: &str) -> Option<f64> {
+    row.try_get::<Option<f64>, _>(name).ok().flatten()
+}
+
 fn json_text(row: &sqlx::sqlite::SqliteRow, name: &str) -> Value {
     serde_json::from_str(&text(row, name)).unwrap_or(Value::Null)
 }
@@ -240,13 +245,21 @@ fn target_value(row: &sqlx::sqlite::SqliteRow) -> Value {
         "lastSuccessAt": last_success_at,
         "profileObservedAt": number(row, "profile_observed_at"),
         "lastError": last_error,
+        "accountEnforcementStatus": text(row, "account_enforcement_status"),
+        "enforcementRawResponse": text(row, "account_status_response"),
+        "enforcementStatusObservedAt": optional_number(row, "account_status_observed_at"),
+        "enforcementFirstDetectedAt": optional_number(row, "enforcement_first_detected_at"),
+        "enforcementRecoveredAt": optional_number(row, "enforcement_recovered_at"),
+        "enforcementCurrentDurationSeconds": number(row, "enforcement_current_duration_seconds"),
+        "enforcementEpisodeCount": row.try_get::<i64, _>("enforcement_episode_count").unwrap_or(0),
+        "enforcementTotalDurationSeconds": number(row, "enforcement_total_duration_seconds"),
         "activeItemCount": row.try_get::<i64, _>("item_count").unwrap_or(0),
         "changeCountToday": row.try_get::<i64, _>("change_count").unwrap_or(0),
         "createdAt": number(row, "created_at"),
     })
 }
 
-const TARGET_SELECT: &str = "SELECT t.*, (SELECT COUNT(*) FROM peer_monitor_item_snapshots s WHERE s.target_id = t.id AND s.is_active = 1) AS item_count, (SELECT COUNT(*) FROM peer_monitor_events e WHERE e.target_id = t.id AND e.event_type NOT IN ('baseline', 'refresh') AND e.created_at >= unixepoch('now', 'start of day')) AS change_count FROM peer_monitor_targets t";
+const TARGET_SELECT: &str = "SELECT t.*, (SELECT COUNT(*) FROM peer_monitor_item_snapshots s WHERE s.target_id = t.id AND s.is_active = 1) AS item_count, (SELECT COUNT(*) FROM peer_monitor_events e WHERE e.target_id = t.id AND e.event_type NOT IN ('baseline', 'refresh') AND e.created_at >= unixepoch('now', 'start of day')) AS change_count, (SELECT first_detected_at FROM peer_monitor_enforcement_episodes h WHERE h.target_id = t.id ORDER BY h.first_detected_at DESC LIMIT 1) AS enforcement_first_detected_at, (SELECT recovered_at FROM peer_monitor_enforcement_episodes h WHERE h.target_id = t.id ORDER BY h.first_detected_at DESC LIMIT 1) AS enforcement_recovered_at, (SELECT COUNT(*) FROM peer_monitor_enforcement_episodes h WHERE h.target_id = t.id) AS enforcement_episode_count, (SELECT COALESCE(SUM(CASE WHEN h.recovered_at IS NOT NULL THEN h.recovered_at - h.first_detected_at ELSE h.last_observed_at - h.first_detected_at END), 0) FROM peer_monitor_enforcement_episodes h WHERE h.target_id = t.id) AS enforcement_total_duration_seconds, (SELECT COALESCE(MAX(h.last_observed_at - h.first_detected_at), 0) FROM peer_monitor_enforcement_episodes h WHERE h.target_id = t.id AND h.recovered_at IS NULL) AS enforcement_current_duration_seconds FROM peer_monitor_targets t";
 
 async fn load_target(
     state: &AppState,
@@ -487,6 +500,8 @@ async fn get_target(
         .bind(target_id).fetch_all(state.storage().xianyu()).await.map_err(ResponseError::internal)?;
     let runs = sqlx::query("SELECT id, status, detail, trigger, started_at, finished_at, profile_count, item_count, timeline_count, rate_count, created_at FROM peer_monitor_runs WHERE target_id = ? ORDER BY created_at DESC LIMIT 30")
         .bind(target_id).fetch_all(state.storage().xianyu()).await.map_err(ResponseError::internal)?;
+    let enforcement_history = sqlx::query("SELECT first_detected_at, last_observed_at, recovered_at, raw_response FROM peer_monitor_enforcement_episodes WHERE target_id = ? ORDER BY first_detected_at DESC")
+        .bind(target_id).fetch_all(state.storage().xianyu()).await.map_err(ResponseError::internal)?;
     let mut response = target_value(&target);
     let response_object = response.as_object_mut().expect("target JSON object");
     response_object.insert("target".to_string(), target_value(&target));
@@ -519,6 +534,27 @@ async fn get_target(
         ),
     );
     response_object.insert("runs".to_string(), Value::Array(runs.iter().map(|row| json!({"id": row.try_get::<i64, _>("id").unwrap_or_default(), "status": text(row, "status"), "detail": text(row, "detail"), "trigger": text(row, "trigger"), "startedAt": number(row, "started_at"), "finishedAt": number(row, "finished_at"), "profileCount": row.try_get::<i64, _>("profile_count").unwrap_or_default(), "itemCount": row.try_get::<i64, _>("item_count").unwrap_or_default(), "timelineCount": row.try_get::<i64, _>("timeline_count").unwrap_or_default(), "rateCount": row.try_get::<i64, _>("rate_count").unwrap_or_default(), "createdAt": number(row, "created_at")})).collect::<Vec<_>>()));
+    response_object.insert(
+        "enforcementHistory".to_string(),
+        Value::Array(
+            enforcement_history
+                .iter()
+                .map(|row| {
+                    let first_detected_at = number(row, "first_detected_at");
+                    let last_observed_at = optional_number(row, "recovered_at")
+                        .unwrap_or_else(|| number(row, "last_observed_at"));
+                    let recovered_at = optional_number(row, "recovered_at");
+                    json!({
+                        "firstDetectedAt": first_detected_at,
+                        "lastObservedAt": number(row, "last_observed_at"),
+                        "recoveredAt": recovered_at,
+                        "rawResponse": text(row, "raw_response"),
+                        "durationSeconds": (last_observed_at - first_detected_at).max(0.0),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        ),
+    );
     Ok(Json(response))
 }
 
@@ -1524,19 +1560,8 @@ async fn collect_public_peer_snapshot(
     state: &AppState,
     seller_id: &str,
     review_source_uid: Option<&str>,
+    profile_payload: Value,
 ) -> Result<PublicPeerSnapshot, String> {
-    let profile_payload = public_h5_request(
-        state,
-        crate::sealed_protocol::sealed_str!("mtop.idle.web.user.page.head"),
-        "1.0",
-        json!({
-            "fishAdCode": PUBLIC_PROFILE_FISH_AD_CODE,
-            "gps": PUBLIC_PROFILE_GPS,
-            "userId": seller_id,
-        }),
-        Vec::new(),
-    )
-    .await?;
     let mut profile = profile_candidate_from_head(
         seller_id,
         profile_payload.get("data").unwrap_or(&Value::Null),
@@ -2796,6 +2821,69 @@ fn public_refresh_failure_detail(_error: &str) -> &'static str {
     "同行公开数据采集失败，未写入不完整快照；请稍后重试。"
 }
 
+fn is_user_page_forbidden(payload: &Value) -> bool {
+    first_ret_string(payload)
+        .split("::")
+        .next()
+        .is_some_and(|code| code == "FAIL_BIZ_USER_PAGE_FORBIDDEN")
+}
+
+async fn observe_account_enforcement(
+    pool: &SqlitePool,
+    target_id: i64,
+    status: &str,
+    raw_response: &str,
+    observed_at: f64,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    match status {
+        "disposed" => {
+            let open_id: Option<i64> = sqlx::query_scalar("SELECT id FROM peer_monitor_enforcement_episodes WHERE target_id = ? AND recovered_at IS NULL")
+                .bind(target_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(id) = open_id {
+                sqlx::query("UPDATE peer_monitor_enforcement_episodes SET last_observed_at = ? WHERE id = ?")
+                    .bind(observed_at)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            } else {
+                sqlx::query("INSERT INTO peer_monitor_enforcement_episodes (target_id, first_detected_at, last_observed_at, raw_response) VALUES (?, ?, ?, ?)")
+                    .bind(target_id)
+                    .bind(observed_at)
+                    .bind(observed_at)
+                    .bind(raw_response)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        "normal" => {
+            sqlx::query("UPDATE peer_monitor_enforcement_episodes SET recovered_at = ?, last_observed_at = ? WHERE target_id = ? AND recovered_at IS NULL")
+                .bind(observed_at)
+                .bind(observed_at)
+                .bind(target_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        _ => {}
+    }
+    sqlx::query("UPDATE peer_monitor_targets SET account_enforcement_status = ?, account_status_observed_at = ?, account_status_response = ?, updated_at = ? WHERE id = ?")
+        .bind(status)
+        .bind(observed_at)
+        .bind(if status == "normal" { "" } else { raw_response })
+        .bind(observed_at)
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 async fn refresh_peer_monitor_target(
     state: &AppState,
     target_id: i64,
@@ -2835,8 +2923,63 @@ async fn refresh_peer_monitor_target(
             .await
             .ok()
             .and_then(|uids| uids.into_iter().next());
-    let snapshot =
-        collect_public_peer_snapshot(state, &seller_id, review_source_uid.as_deref()).await;
+    let head_response = crate::xianyu_client::anonymous_public_h5_request_with_raw(
+        state.config(),
+        crate::sealed_protocol::sealed_str!("mtop.idle.web.user.page.head"),
+        "1.0",
+        &json!({
+            "fishAdCode": PUBLIC_PROFILE_FISH_AD_CODE,
+            "gps": PUBLIC_PROFILE_GPS,
+            "userId": seller_id,
+        }),
+        Vec::new(),
+    )
+    .await;
+    let profile_payload = match head_response {
+        Ok((payload, raw_response)) if is_user_page_forbidden(&payload) => {
+            let observed_at = unix_timestamp_seconds();
+            observe_account_enforcement(pool, target_id, "disposed", &raw_response, observed_at)
+                .await?;
+            let detail = "主页接口返回账号已被处置；已保存原始响应和首次发现时间。";
+            sqlx::query("UPDATE peer_monitor_targets SET refresh_started_at = NULL, last_refreshed_at = ?, last_error = '', updated_at = ? WHERE id = ?")
+                .bind(observed_at).bind(observed_at).bind(target_id).execute(pool).await.map_err(|error| error.to_string())?;
+            sqlx::query("UPDATE peer_monitor_runs SET status = 'partial', detail = ?, finished_at = ?, profile_count = 1 WHERE id = ?")
+                .bind(detail).bind(observed_at).bind(run_id).execute(pool).await.map_err(|error| error.to_string())?;
+            return Ok(PeerMonitorRefreshOutcome {
+                partial: true,
+                item_count: 0,
+                timeline_count: 0,
+                rate_count: 0,
+                detail: detail.to_string(),
+            });
+        }
+        Ok((payload, _raw_response)) if payload_ret_success(&payload) => {
+            let observed_at = unix_timestamp_seconds();
+            observe_account_enforcement(pool, target_id, "normal", "", observed_at).await?;
+            payload
+        }
+        Ok((payload, raw_response)) => {
+            let observed_at = unix_timestamp_seconds();
+            observe_account_enforcement(pool, target_id, "unknown", &raw_response, observed_at)
+                .await?;
+            return Err(format!(
+                "主页接口采集未成功：{}",
+                first_ret_string(&payload)
+            ));
+        }
+        Err(error) => {
+            let observed_at = unix_timestamp_seconds();
+            observe_account_enforcement(pool, target_id, "unknown", "", observed_at).await?;
+            return Err(error);
+        }
+    };
+    let snapshot = collect_public_peer_snapshot(
+        state,
+        &seller_id,
+        review_source_uid.as_deref(),
+        profile_payload,
+    )
+    .await;
     match snapshot {
         Ok(snapshot) => persist_public_peer_snapshot(pool, &target, run_id, snapshot).await,
         Err(error) => {
@@ -2930,9 +3073,15 @@ async fn delete_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_baseline_event, load_target_from_pool};
+    use super::{
+        ensure_baseline_event, is_user_page_forbidden, load_target_from_pool,
+        observe_account_enforcement, report, PeerMonitorReportQuery,
+    };
+    use crate::{config::AppConfig, models::auth::RequestIdentity, state::AppState};
+    use axum::extract::{Extension, Query, State};
     use sqlx::{sqlite::SqlitePoolOptions, Row, SqlitePool};
     use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
 
     async fn setup_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -2952,7 +3101,194 @@ mod tests {
         .execute(&pool)
         .await
         .expect("peer monitor account snapshot schema");
+        sqlx::raw_sql(include_str!(
+            "../../migrations/xianyu/0024_peer_monitor_enforcement_history.sql"
+        ))
+        .execute(&pool)
+        .await
+        .expect("peer monitor enforcement history schema");
         pool
+    }
+
+    async fn setup_app_state() -> (TempDir, AppState) {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let mut config = AppConfig::default();
+        config.sqlite.data_dir = temp_dir.path().to_path_buf();
+        config.sqlite.accounts_db_path = temp_dir.path().join("accounts.db");
+        config.sqlite.live_state_db_path = temp_dir.path().join("live_state.db");
+        config.sqlite.notifications_db_path = temp_dir.path().join("notifications.db");
+        config.sqlite.xianyu_db_path = temp_dir.path().join("xianyu.db");
+        let state = AppState::bootstrap(config).await.expect("app state");
+        (temp_dir, state)
+    }
+
+    #[tokio::test]
+    async fn cumulative_report_counts_all_events_paginates_and_scopes_owner() {
+        let (_temp_dir, state) = setup_app_state().await;
+        let pool = state.storage().xianyu();
+        let alice_target = insert_target(pool, "alice", "seller-a").await;
+        let _bob_target = insert_target(pool, "bob", "seller-b").await;
+        let now = super::unix_timestamp_seconds();
+
+        for index in 0..105 {
+            sqlx::query("INSERT INTO peer_monitor_events (target_id, event_type, title, summary, entity_type, entity_id, created_at) VALUES (?, 'price_changed', '价格变化', '商品价格变化', 'item', ?, ?)")
+                .bind(alice_target)
+                .bind(format!("item-{}", index % 3))
+                .bind(now - index as f64 * 60.0)
+                .execute(pool)
+                .await
+                .expect("insert alice event");
+        }
+        sqlx::query("INSERT INTO peer_monitor_events (target_id, event_type, title, created_at) VALUES (?, 'item_listed', 'Bob event', ?)")
+            .bind(_bob_target)
+            .bind(now)
+            .execute(pool)
+            .await
+            .expect("insert bob event");
+        sqlx::query("INSERT INTO peer_monitor_events (target_id, event_type, title, created_at) VALUES (?, 'baseline', 'baseline', ?)")
+            .bind(alice_target)
+            .bind(now)
+            .execute(pool)
+            .await
+            .expect("insert baseline");
+
+        let identity = Extension(RequestIdentity::new(
+            "alice".to_string(),
+            "user".to_string(),
+            false,
+            false,
+        ));
+        let response = report(
+            State(state.clone()),
+            identity.clone(),
+            Query(PeerMonitorReportQuery {
+                days: Some("all".to_string()),
+                page: Some(2),
+                page_size: Some(10),
+                target_id: None,
+                event_type: None,
+            }),
+        )
+        .await
+        .expect("cumulative report");
+        let body = response.0;
+        assert_eq!(body["scope"]["days"], "all");
+        assert_eq!(body["summary"]["targetCount"], 1);
+        assert_eq!(body["summary"]["allTimeChanges"], 105);
+        assert_eq!(body["typeBreakdown"][0]["count"], 105);
+        assert_eq!(body["pagination"]["total"], 105);
+        assert_eq!(body["pagination"]["page"], 2);
+        assert_eq!(body["events"].as_array().map(Vec::len), Some(10));
+
+        let foreign_target = report(
+            State(state),
+            identity,
+            Query(PeerMonitorReportQuery {
+                days: Some("30".to_string()),
+                page: Some(1),
+                page_size: Some(20),
+                target_id: Some(_bob_target),
+                event_type: None,
+            }),
+        )
+        .await;
+        assert!(
+            foreign_target.is_err(),
+            "cross-owner target must be rejected"
+        );
+    }
+
+    #[test]
+    fn user_page_forbidden_requires_the_exact_ret_code() {
+        assert!(is_user_page_forbidden(&serde_json::json!({
+            "ret": ["FAIL_BIZ_USER_PAGE_FORBIDDEN::forbidden"]
+        })));
+        assert!(is_user_page_forbidden(&serde_json::json!({
+            "ret": "FAIL_BIZ_USER_PAGE_FORBIDDEN"
+        })));
+        assert!(!is_user_page_forbidden(&serde_json::json!({
+            "ret": ["FAIL_SYS_USER_VALIDATE::verify"]
+        })));
+        assert!(!is_user_page_forbidden(&serde_json::json!({
+            "ret": ["SUCCESS::ok"]
+        })));
+    }
+
+    #[tokio::test]
+    async fn enforcement_history_uses_observation_times_and_unknown_does_not_close_episode() {
+        let (_temp_dir, state) = setup_app_state().await;
+        let pool = state.storage().xianyu();
+        let target_id = insert_target(pool, "alice", "seller-enforcement").await;
+
+        observe_account_enforcement(pool, target_id, "disposed", "raw forbidden response", 100.0)
+            .await
+            .expect("record first detection");
+        observe_account_enforcement(pool, target_id, "disposed", "later response", 200.0)
+            .await
+            .expect("update same episode");
+        observe_account_enforcement(pool, target_id, "unknown", "", 250.0)
+            .await
+            .expect("mark acquisition unknown");
+
+        let open_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer_monitor_enforcement_episodes WHERE target_id = ? AND recovered_at IS NULL")
+            .bind(target_id)
+            .fetch_one(pool)
+            .await
+            .expect("count open episodes");
+        assert_eq!(
+            open_count, 1,
+            "unknown observations must not close an incident"
+        );
+        let first_detected_at: f64 = sqlx::query_scalar(
+            "SELECT first_detected_at FROM peer_monitor_enforcement_episodes WHERE target_id = ?",
+        )
+        .bind(target_id)
+        .fetch_one(pool)
+        .await
+        .expect("read first detection");
+        assert_eq!(first_detected_at, 100.0);
+
+        observe_account_enforcement(pool, target_id, "normal", "", 300.0)
+            .await
+            .expect("record recovery");
+        observe_account_enforcement(pool, target_id, "disposed", "second incident", 400.0)
+            .await
+            .expect("record next incident");
+
+        let rows = sqlx::query("SELECT first_detected_at, last_observed_at, recovered_at, raw_response FROM peer_monitor_enforcement_episodes WHERE target_id = ? ORDER BY first_detected_at")
+            .bind(target_id)
+            .fetch_all(pool)
+            .await
+            .expect("read history");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].try_get::<f64, _>("first_detected_at").unwrap(),
+            100.0
+        );
+        assert_eq!(
+            rows[0].try_get::<Option<f64>, _>("recovered_at").unwrap(),
+            Some(300.0)
+        );
+        assert_eq!(
+            rows[0].try_get::<String, _>("raw_response").unwrap(),
+            "raw forbidden response"
+        );
+        assert_eq!(
+            rows[1].try_get::<f64, _>("first_detected_at").unwrap(),
+            400.0
+        );
+        assert_eq!(
+            rows[1].try_get::<Option<f64>, _>("recovered_at").unwrap(),
+            None
+        );
+        let status: String = sqlx::query_scalar(
+            "SELECT account_enforcement_status FROM peer_monitor_targets WHERE id = ?",
+        )
+        .bind(target_id)
+        .fetch_one(pool)
+        .await
+        .expect("read current status");
+        assert_eq!(status, "disposed");
     }
 
     async fn setup_accounts_pool() -> SqlitePool {

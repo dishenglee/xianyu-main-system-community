@@ -15,6 +15,8 @@ import { TaskProgressFloat } from '../components/TaskProgressFloat'
 import { GlobalMessageNotify } from '../components/GlobalMessageNotify'
 import { useUserUnreadStore, selectUserUnreadTotal } from '../store/userUnreadStore'
 import { preloadDesktopRoutesWhenIdle } from '../routePreload'
+import { getRuntimeVersionInfo } from '../api/health'
+import { isTauriRuntime } from '../tauriRuntime'
 import {
   checkAppUpdate,
   getAppVersionInfo,
@@ -65,6 +67,8 @@ export function DesktopLayout() {
   const userUnread = useUserUnreadStore(selectUserUnreadTotal)
   const { accounts, loadAccounts } = useAccounts()
   const [appVersion, setAppVersion] = useState('—')
+  const [buildSha, setBuildSha] = useState('')
+  const [runtimeVersionMode, setRuntimeVersionMode] = useState(false)
   const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null)
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateInstalling, setUpdateInstalling] = useState(false)
@@ -93,6 +97,19 @@ export function DesktopLayout() {
   useEffect(() => {
     let cancelled = false
     async function loadVersionAndUpdateState() {
+      if (!isTauriRuntime()) {
+        setRuntimeVersionMode(true)
+        try {
+          const info = await getRuntimeVersionInfo()
+          if (cancelled) return
+          setAppVersion(info.version || '—')
+          setBuildSha(info.git_sha?.trim().slice(0, 7) || '')
+        } catch {
+          if (!cancelled) setAppVersion('—')
+        }
+        return
+      }
+
       try {
         const info = await getAppVersionInfo()
         if (cancelled) return
@@ -261,13 +278,14 @@ export function DesktopLayout() {
                 type="button"
                 className="desktop-status-item desktop-status-version desktop-version-button cursor-pointer"
                 onClick={() => setUpdatePopoverOpen((open) => !open)}
-                aria-label={hasUpdate ? `发现新版本 ${updateResult?.version}` : `当前版本 V${appVersion}`}
+                aria-label={hasUpdate ? `发现新版本 ${updateResult?.version}` : `当前版本 V${appVersion}${buildSha ? `，构建 ${buildSha}` : ''}`}
               >
-                版本 V{appVersion}
+                版本 V{appVersion}{buildSha ? ` · ${buildSha}` : ''}
                 {hasUpdate ? <span className="desktop-version-dot" /> : null}
               </button>
               <VersionUpdatePopover
                 currentVersion={appVersion}
+                runtimeVersionMode={runtimeVersionMode}
                 checking={updateChecking}
                 installing={updateInstalling}
                 result={updateResult}
@@ -291,6 +309,7 @@ export function DesktopLayout() {
 
 function VersionUpdatePopover({
   currentVersion,
+  runtimeVersionMode,
   checking,
   installing,
   result,
@@ -298,6 +317,7 @@ function VersionUpdatePopover({
   onInstall,
 }: {
   currentVersion: string
+  runtimeVersionMode: boolean
   checking: boolean
   installing: boolean
   result: AppUpdateCheckResult | null
@@ -316,10 +336,10 @@ function VersionUpdatePopover({
       <div className="desktop-version-popover-head">
         <div>
           <div className="desktop-version-popover-title">
-            {hasUpdate ? `发现新版本 v${result?.version}` : `当前版本 v${currentVersion}`}
+            {runtimeVersionMode ? `服务端版本 v${currentVersion}` : hasUpdate ? `发现新版本 v${result?.version}` : `当前版本 v${currentVersion}`}
           </div>
           <div className="desktop-version-popover-sub">
-            {checking ? '正在检查更新…' : hasUpdate ? `当前版本 v${result?.current_version || currentVersion}` : '当前已是最新版本'}
+            {runtimeVersionMode ? 'Docker 服务端运行版本' : checking ? '正在检查更新…' : hasUpdate ? `当前版本 v${result?.current_version || currentVersion}` : '当前已是最新版本'}
           </div>
         </div>
         {checking ? <Loader2 className="w-4 h-4 animate-spin" /> : null}

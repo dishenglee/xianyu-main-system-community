@@ -168,7 +168,19 @@ pub async fn anonymous_public_h5_request(
     data: &Value,
     extra_params: Vec<(String, String)>,
 ) -> Result<Value, String> {
-    anonymous_public_h5_request_with_app_key_and_profile(
+    anonymous_public_h5_request_with_raw(config, api, version, data, extra_params)
+        .await
+        .map(|(payload, _)| payload)
+}
+
+pub async fn anonymous_public_h5_request_with_raw(
+    config: &AppConfig,
+    api: &str,
+    version: &str,
+    data: &Value,
+    extra_params: Vec<(String, String)>,
+) -> Result<(Value, String), String> {
+    anonymous_public_h5_request_with_app_key_profile_and_raw(
         config,
         api,
         version,
@@ -180,10 +192,8 @@ pub async fn anonymous_public_h5_request(
     .await
 }
 
-/// Calls a public H5 endpoint with its required app key and browser profile.
-/// This intentionally keeps cookies in memory only: public detail requests must
-/// not inherit a selected seller account's risk-control state.
-pub async fn anonymous_public_h5_request_with_app_key_and_profile(
+/// Calls a public H5 endpoint and returns both its parsed payload and wire body.
+async fn anonymous_public_h5_request_with_app_key_profile_and_raw(
     config: &AppConfig,
     api: &str,
     version: &str,
@@ -191,7 +201,7 @@ pub async fn anonymous_public_h5_request_with_app_key_and_profile(
     extra_params: Vec<(String, String)>,
     app_key: &str,
     profile: H5RequestProfile,
-) -> Result<Value, String> {
+) -> Result<(Value, String), String> {
     let mut request_config = config.clone();
     request_config.xianyu.h5_app_key = app_key.trim().to_string();
     let client = http::http_client()?;
@@ -229,6 +239,31 @@ pub async fn anonymous_public_h5_request_with_app_key_and_profile(
     .await
 }
 
+/// Calls a public H5 endpoint with its required app key and browser profile.
+/// This intentionally keeps cookies in memory only: public detail requests must
+/// not inherit a selected seller account's risk-control state.
+pub async fn anonymous_public_h5_request_with_app_key_and_profile(
+    config: &AppConfig,
+    api: &str,
+    version: &str,
+    data: &Value,
+    extra_params: Vec<(String, String)>,
+    app_key: &str,
+    profile: H5RequestProfile,
+) -> Result<Value, String> {
+    anonymous_public_h5_request_with_app_key_profile_and_raw(
+        config,
+        api,
+        version,
+        data,
+        extra_params,
+        app_key,
+        profile,
+    )
+    .await
+    .map(|(payload, _)| payload)
+}
+
 async fn anonymous_public_h5_once(
     client: &reqwest::Client,
     config: &AppConfig,
@@ -239,7 +274,7 @@ async fn anonymous_public_h5_once(
     extra_params: &[(String, String)],
     cookies: &mut BTreeMap<String, String>,
     profile: H5RequestProfile,
-) -> Result<Value, String> {
+) -> Result<(Value, String), String> {
     let timestamp = utils::unix_millis_now().to_string();
     let sign = format!(
         "{:x}",
@@ -281,7 +316,8 @@ async fn anonymous_public_h5_once(
     if body.trim().is_empty() {
         return Err(format!("{api} returned an empty response"));
     }
-    serde_json::from_str(&body).map_err(|error| error.to_string())
+    let payload = serde_json::from_str(&body).map_err(|error| error.to_string())?;
+    Ok((payload, body))
 }
 
 fn merge_public_h5_cookies(
