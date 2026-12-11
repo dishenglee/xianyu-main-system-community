@@ -2822,10 +2822,28 @@ fn public_refresh_failure_detail(_error: &str) -> &'static str {
 }
 
 fn is_user_page_forbidden(payload: &Value) -> bool {
-    first_ret_string(payload)
+    let ret = first_ret_string(payload);
+    if ret
         .split("::")
         .next()
-        .is_some_and(|code| code == "FAIL_BIZ_USER_PAGE_FORBIDDEN")
+        .is_some_and(|code| code.trim() == "FAIL_BIZ_USER_PAGE_FORBIDDEN")
+    {
+        return true;
+    }
+
+    let response_text = format!("{ret} {payload}");
+    let normalized: String = response_text
+        .chars()
+        .filter(|character| {
+            !character.is_whitespace()
+                && !matches!(
+                    character,
+                    ',' | '.' | ':' | ';' | '!' | '?' | '，' | '。' | '：' | '；' | '！'
+                        | '？' | '、' | '（' | '）' | '(' | ')' | '"' | '\''
+                )
+        })
+        .collect();
+    normalized.contains("违反法规或闲鱼相关规则账号已被处置")
 }
 
 async fn observe_account_enforcement(

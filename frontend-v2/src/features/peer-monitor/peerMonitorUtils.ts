@@ -68,3 +68,15 @@ export function eventMeta(type: unknown) {
   }
   return map[String(type)] ?? { label: '状态变化', tone: 'neutral' }
 }
+
+export function entityTypeLabel(type: unknown) {
+  const value = String(type ?? '').toLowerCase()
+  const map: Record<string, string> = {
+    account: '账号',
+    item: '商品',
+    profile: '主页资料',
+    timeline: '主页动态',
+    review: '公开评价',
+  }
+  return map[value] ?? (value || '关联对象')
+}

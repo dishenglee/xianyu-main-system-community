@@ -6,7 +6,7 @@ import { EmptyState } from '../../components/EmptyState'
 import { SafeRemoteImage } from '../messages/SafeRemoteImage'
 import { PeerMonitorReport } from './PeerMonitorReport'
 import { PeerMonitorTabs } from './PeerMonitorTabs'
-import { eventMeta, formatTime, listFromResponse, statusMeta, valueOf, type PeerRecord } from './peerMonitorUtils'
+import { entityTypeLabel, eventMeta, formatTime, listFromResponse, statusMeta, valueOf, type PeerRecord } from './peerMonitorUtils'
 
 export default function PeerMonitorPage() {
   const navigate = useNavigate(); const [targets, setTargets] = useState<PeerRecord[]>([]); const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [busyId, setBusyId] = useState(''); const [linkInput, setLinkInput] = useState('')
@@ -163,7 +163,7 @@ function TodayEventCard({ event }: { event: PeerRecord }) {
       <div className="mt-2 truncate text-[11px]" style={{ color: 'var(--text-secondary)' }} title={itemTitle ? String(itemTitle) : undefined}>
         商品：{itemTitle || '未命名商品'}{entityId ? ` · ID ${entityId}` : ''}
       </div>
-    ) : entityId ? <div className="mt-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>{entityType || '关联对象'}：{entityId}</div> : null}
+    ) : entityId ? <div className="mt-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>{entityTypeLabel(entityType)}：{entityId}</div> : null}
     {changes.length ? <div className="mt-2 space-y-1 rounded-md px-2 py-1.5 text-[11px]" style={{ background: 'var(--surface-soft)' }}>{changes.map(change => <div key={change.label} className="grid grid-cols-[52px_minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-1.5"><span style={{ color: 'var(--text-tertiary)' }}>{change.label}</span><span className="min-w-0 break-words" style={{ color: 'var(--text-secondary)' }}>{change.previous ?? '—'}</span><span aria-hidden="true" style={{ color: 'var(--text-tertiary)' }}>→</span><span className="min-w-0 break-words" style={{ color: 'var(--text-main)' }}>{change.current ?? '—'}</span></div>)}</div> : null}
   </article>
 }
