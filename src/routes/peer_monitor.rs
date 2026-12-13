@@ -490,7 +490,7 @@ async fn get_target(
 ) -> ApiResult {
     let owner = owner(&state, &identity);
     let target = load_target(&state, &owner, target_id).await?;
-    let items = sqlx::query("SELECT item_id, title, price, image_url, status, is_active, first_observed_at, last_observed_at, observed_at FROM peer_monitor_item_snapshots WHERE target_id = ? AND is_active = 1 ORDER BY last_observed_at DESC, observed_at DESC")
+    let items = sqlx::query("SELECT item_id, title, price, image_url, status, want_count, is_active, first_observed_at, last_observed_at, observed_at FROM peer_monitor_item_snapshots WHERE target_id = ? AND is_active = 1 ORDER BY last_observed_at DESC, observed_at DESC")
         .bind(target_id).fetch_all(state.storage().xianyu()).await.map_err(ResponseError::internal)?;
     let events = sqlx::query("SELECT id, event_type, title, summary, entity_type, entity_id, previous_json, current_json, created_at FROM peer_monitor_events WHERE target_id = ? ORDER BY created_at DESC LIMIT 100")
         .bind(target_id).fetch_all(state.storage().xianyu()).await.map_err(ResponseError::internal)?;
@@ -505,7 +505,7 @@ async fn get_target(
     let mut response = target_value(&target);
     let response_object = response.as_object_mut().expect("target JSON object");
     response_object.insert("target".to_string(), target_value(&target));
-    response_object.insert("items".to_string(), Value::Array(items.iter().map(|row| json!({"itemId": text(row, "item_id"), "title": text(row, "title"), "price": text(row, "price"), "imageUrl": text(row, "image_url"), "status": text(row, "status"), "firstObservedAt": number(row, "first_observed_at"), "observedAt": number(row, "last_observed_at")})).collect::<Vec<_>>()));
+    response_object.insert("items".to_string(), Value::Array(items.iter().map(|row| json!({"itemId": text(row, "item_id"), "title": text(row, "title"), "price": text(row, "price"), "imageUrl": text(row, "image_url"), "status": text(row, "status"), "wantCount": row.try_get::<Option<i64>, _>("want_count").ok().flatten(), "firstObservedAt": number(row, "first_observed_at"), "observedAt": number(row, "last_observed_at")})).collect::<Vec<_>>()));
     response_object.insert("events".to_string(), Value::Array(events.iter().map(|row| json!({"id": row.try_get::<i64, _>("id").unwrap_or_default(), "type": text(row, "event_type"), "title": text(row, "title"), "summary": text(row, "summary"), "entityType": text(row, "entity_type"), "entityId": text(row, "entity_id"), "previous": json_text(row, "previous_json"), "current": json_text(row, "current_json"), "createdAt": number(row, "created_at")})).collect::<Vec<_>>()));
     response_object.insert("timeline".to_string(), Value::Array(timeline.iter().map(|row| json!({"eventKey": text(row, "event_key"), "itemId": text(row, "item_id"), "tradeId": text(row, "trade_id"), "status": text(row, "event_type"), "statusLabel": timeline_status_label(&text(row, "event_type")), "date": text(row, "event_date"), "title": text(row, "title"), "price": text(row, "price"), "picUrl": text(row, "image_url"), "firstObservedAt": number(row, "first_observed_at"), "observedAt": number(row, "last_observed_at")})).collect::<Vec<_>>()));
     response_object.insert(
@@ -681,6 +681,7 @@ fn public_item_cards(data: &Value) -> Vec<Value> {
                     "price": first_text([value_text(card.get("priceInfo").and_then(|value| value.get("price"))), value_text(detail.get("soldPrice"))]),
                     "picUrl": value_text(card.get("picInfo").and_then(|value| value.get("picUrl"))),
                     "status": value_text(card.get("itemStatus")),
+                    "wantCount": card.get("collectNum").and_then(parse_nonnegative_integer),
                 })
             })
         })
@@ -2438,7 +2439,15 @@ fn monitor_item_value(item: &Value) -> Value {
         "price": value_text(item.get("price")),
         "imageUrl": value_text(item.get("picUrl")),
         "status": value_text(item.get("status")),
+        "wantCount": item.get("wantCount").and_then(parse_nonnegative_integer),
     })
+}
+
+fn parse_nonnegative_integer(value: &Value) -> Option<i64> {
+    let count = value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))?;
+    (count >= 0).then_some(count)
 }
 
 fn target_profile_json(row: &sqlx::sqlite::SqliteRow) -> Value {
@@ -2476,7 +2485,7 @@ async fn persist_public_peer_snapshot(
             .map_err(|error| error.to_string())?;
     }
 
-    let existing_items = sqlx::query("SELECT item_id, title, price, image_url, status, is_active FROM peer_monitor_item_snapshots WHERE target_id = ?")
+    let existing_items = sqlx::query("SELECT item_id, title, price, image_url, status, want_count, is_active FROM peer_monitor_item_snapshots WHERE target_id = ?")
         .bind(target_id)
         .fetch_all(&mut *tx)
         .await
@@ -2491,6 +2500,7 @@ async fn persist_public_peer_snapshot(
                 "price": text(&row, "price"),
                 "imageUrl": text(&row, "image_url"),
                 "status": text(&row, "status"),
+                "wantCount": row.try_get::<Option<i64>, _>("want_count").ok().flatten(),
                 "isActive": row.try_get::<i64, _>("is_active").unwrap_or(0) != 0,
             }),
         );
@@ -2563,14 +2573,40 @@ async fn persist_public_peer_snapshot(
                 }
                 _ => {}
             }
+            if let (Some(previous), Some(current)) = (
+                previous
+                    .as_ref()
+                    .and_then(|value| value.get("wantCount"))
+                    .and_then(parse_nonnegative_integer),
+                item_value
+                    .get("wantCount")
+                    .and_then(parse_nonnegative_integer),
+            ) {
+                if previous != current {
+                    let previous_value = json!({"wantCount": previous});
+                    insert_peer_monitor_event(
+                        &mut tx,
+                        target_id,
+                        "want_count_changed",
+                        &format!("想要数变化：{}", value_text(item_value.get("title"))),
+                        &format!("想要数从 {} 变为 {}", previous, current),
+                        "item",
+                        &item_id,
+                        &previous_value,
+                        &item_value,
+                    )
+                    .await?;
+                }
+            }
         }
-        sqlx::query("INSERT INTO peer_monitor_item_snapshots (target_id, item_id, title, price, image_url, status, is_active, first_observed_at, last_observed_at, observed_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(target_id, item_id) DO UPDATE SET title = excluded.title, price = excluded.price, image_url = excluded.image_url, status = excluded.status, is_active = 1, first_observed_at = CASE WHEN peer_monitor_item_snapshots.first_observed_at > 0 THEN peer_monitor_item_snapshots.first_observed_at ELSE excluded.first_observed_at END, last_observed_at = excluded.last_observed_at, observed_at = excluded.observed_at")
+        sqlx::query("INSERT INTO peer_monitor_item_snapshots (target_id, item_id, title, price, image_url, status, want_count, is_active, first_observed_at, last_observed_at, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(target_id, item_id) DO UPDATE SET title = excluded.title, price = excluded.price, image_url = excluded.image_url, status = excluded.status, want_count = COALESCE(excluded.want_count, peer_monitor_item_snapshots.want_count), is_active = 1, first_observed_at = CASE WHEN peer_monitor_item_snapshots.first_observed_at > 0 THEN peer_monitor_item_snapshots.first_observed_at ELSE excluded.first_observed_at END, last_observed_at = excluded.last_observed_at, observed_at = excluded.observed_at")
             .bind(target_id)
             .bind(&item_id)
             .bind(value_text(item_value.get("title")))
             .bind(value_text(item_value.get("price")))
             .bind(value_text(item_value.get("imageUrl")))
             .bind(value_text(item_value.get("status")))
+            .bind(item_value.get("wantCount").and_then(parse_nonnegative_integer))
             .bind(now)
             .bind(now)
             .bind(now)
@@ -3125,6 +3161,12 @@ mod tests {
         .execute(&pool)
         .await
         .expect("peer monitor enforcement history schema");
+        sqlx::raw_sql(include_str!(
+            "../../migrations/xianyu/0025_peer_monitor_item_want_count.sql"
+        ))
+        .execute(&pool)
+        .await
+        .expect("peer monitor item want count schema");
         pool
     }
 
@@ -3515,6 +3557,7 @@ mod tests {
                 "itemId": "item-1",
                 "title": "首轮商品",
                 "price": "10",
+                "wantCount": 5,
                 "picUrl": "https://example.invalid/item-1.jpg",
                 "status": "on_sale"
             })],
@@ -3567,6 +3610,7 @@ mod tests {
                     "itemId": "item-1",
                     "title": "首轮商品",
                     "price": "12",
+                    "wantCount": 9,
                     "picUrl": "https://example.invalid/item-1.jpg",
                     "status": "on_sale"
                 }),
@@ -3615,6 +3659,7 @@ mod tests {
         .expect("event types");
         assert!(event_types.contains(&"profile_changed".to_string()));
         assert!(event_types.contains(&"price_changed".to_string()));
+        assert!(event_types.contains(&"want_count_changed".to_string()));
         assert!(event_types.contains(&"item_listed".to_string()));
         assert!(event_types.contains(&"timeline_sold".to_string()));
         assert!(event_types.contains(&"new_review".to_string()));
@@ -3624,6 +3669,14 @@ mod tests {
             .await
             .expect("active item count");
         assert_eq!(active_items, 2);
+        let want_count: Option<i64> = sqlx::query_scalar(
+            "SELECT want_count FROM peer_monitor_item_snapshots WHERE target_id = ? AND item_id = 'item-1'",
+        )
+        .bind(target_id)
+        .fetch_one(&pool)
+        .await
+        .expect("persisted item want count");
+        assert_eq!(want_count, Some(9));
     }
 
     #[test]
@@ -4057,6 +4110,7 @@ mod tests {
                     "title": "超17万本 TXT 小说合集",
                     "priceInfo": { "price": "0.10" },
                     "picInfo": { "picUrl": "https://example.invalid/item.jpg" },
+                    "collectNum": "17",
                     "itemStatus": 0
                 }
             }]
@@ -4066,6 +4120,7 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0]["itemId"], "1046497410748");
         assert_eq!(cards[0]["price"], "0.10");
+        assert_eq!(cards[0]["wantCount"], 17);
     }
 
     #[test]

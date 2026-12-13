@@ -59,6 +59,7 @@ export function eventMeta(type: unknown) {
     item_off_shelf: { label: '已下架', tone: 'neutral' },
     item_relisted: { label: '重新上架', tone: 'success' },
     price_changed: { label: '价格变化', tone: 'warning' },
+    want_count_changed: { label: '想要数变化', tone: 'info' },
     profile_changed: { label: '主页变化', tone: 'info' },
     refresh_failed: { label: '采集异常', tone: 'danger' },
     timeline_listed: { label: '动态上架', tone: 'success' },
