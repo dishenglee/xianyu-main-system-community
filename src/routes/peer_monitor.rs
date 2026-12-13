@@ -37,6 +37,7 @@ const ITEM_RATE_ITEMS_PER_PAGE: usize = 20;
 const ITEM_RATE_MAX_ITEM_PAGES: u32 = 12;
 const ITEM_RATE_MAX_CURSOR_PAGES: usize = 3;
 const PEER_MONITOR_ITEM_PAGE_SIZE: usize = 20;
+const PEER_MONITOR_WANT_COUNT_CONCURRENCY: usize = 4;
 const PEER_MONITOR_RATE_PAGE_SIZE: usize = 20;
 const PEER_MONITOR_TIMELINE_PAGE_SIZE: usize = 20;
 const PEER_MONITOR_MAX_PAGES: usize = 100;
@@ -1468,6 +1469,42 @@ async fn fetch_all_public_item_cards(
     Err("同行公开宝贝分页超过安全上限，未写入不完整快照".to_string())
 }
 
+fn public_item_want_count(detail: &Value) -> Option<i64> {
+    detail
+        .get("data")
+        .and_then(|data| data.get("b2cItemDO"))
+        .and_then(|item| item.get("wantBuyCount"))
+        .and_then(parse_nonnegative_integer)
+}
+
+async fn enrich_public_item_want_counts(state: &AppState, items: Vec<Value>) -> Vec<Value> {
+    stream::iter(items.into_iter().map(|mut item| {
+        let state = state.clone();
+        async move {
+            if item
+                .get("wantCount")
+                .and_then(parse_nonnegative_integer)
+                .is_some()
+            {
+                return item;
+            }
+            let item_id = value_text(item.get("itemId"));
+            if item_id.is_empty() {
+                return item;
+            }
+            if let Ok(detail) = public_awesome_detail(&state, "", &item_id).await {
+                if let Some(want_count) = public_item_want_count(&detail) {
+                    item["wantCount"] = json!(want_count);
+                }
+            }
+            item
+        }
+    }))
+    .buffered(PEER_MONITOR_WANT_COUNT_CONCURRENCY)
+    .collect()
+    .await
+}
+
 async fn fetch_all_public_timeline_cards(
     state: &AppState,
     seller_id: &str,
@@ -1570,6 +1607,7 @@ async fn collect_public_peer_snapshot(
         &Value::Null,
     );
     let items = fetch_all_public_item_cards(state, seller_id).await?;
+    let items = enrich_public_item_want_counts(state, items).await;
     profile["itemCount"] = json!(items.len());
 
     let mut warnings = Vec::new();
@@ -4347,6 +4385,28 @@ mod tests {
         assert_eq!(
             default_only_candidate["profileBackgroundUrl"],
             "https://img.example.test/default-only.jpg"
+        );
+    }
+
+    #[test]
+    fn public_item_want_count_reads_detail_metric_and_preserves_zero() {
+        assert_eq!(
+            super::public_item_want_count(&serde_json::json!({
+                "data": { "b2cItemDO": { "wantBuyCount": 0 } }
+            })),
+            Some(0)
+        );
+        assert_eq!(
+            super::public_item_want_count(&serde_json::json!({
+                "data": { "b2cItemDO": { "wantBuyCount": "12" } }
+            })),
+            Some(12)
+        );
+        assert_eq!(
+            super::public_item_want_count(&serde_json::json!({
+                "data": { "b2cItemDO": { "wantBuyCount": -1 } }
+            })),
+            None
         );
     }
 }
