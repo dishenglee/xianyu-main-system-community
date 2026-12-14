@@ -12,6 +12,10 @@ use sqlx::{Row, SqlitePool};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 use url::Url;
 
@@ -682,7 +686,6 @@ fn public_item_cards(data: &Value) -> Vec<Value> {
                     "price": first_text([value_text(card.get("priceInfo").and_then(|value| value.get("price"))), value_text(detail.get("soldPrice"))]),
                     "picUrl": value_text(card.get("picInfo").and_then(|value| value.get("picUrl"))),
                     "status": value_text(card.get("itemStatus")),
-                    "wantCount": card.get("collectNum").and_then(parse_nonnegative_integer),
                 })
             })
         })
@@ -1017,7 +1020,10 @@ async fn public_awesome_detail(
     if payload_ret_success(&payload) {
         Ok(payload)
     } else {
-        Err("public item detail request was not successful".to_string())
+        Err(format!(
+            "upstream_ret={}",
+            first_ret_string(&payload)
+        ))
     }
 }
 
@@ -1508,23 +1514,44 @@ fn public_item_want_count(detail: &Value) -> Option<i64> {
 }
 
 async fn enrich_public_item_want_counts(state: &AppState, items: Vec<Value>) -> Vec<Value> {
+    let first_missing_logged = Arc::new(AtomicBool::new(false));
+    let first_request_failure_logged = Arc::new(AtomicBool::new(false));
     stream::iter(items.into_iter().map(|mut item| {
         let state = state.clone();
+        let first_missing_logged = first_missing_logged.clone();
+        let first_request_failure_logged = first_request_failure_logged.clone();
         async move {
-            if item
-                .get("wantCount")
-                .and_then(parse_nonnegative_integer)
-                .is_some()
-            {
-                return item;
-            }
             let item_id = value_text(item.get("itemId"));
             if item_id.is_empty() {
                 return item;
             }
-            if let Ok(detail) = public_awesome_detail(&state, "", &item_id).await {
-                if let Some(want_count) = public_item_want_count(&detail) {
-                    item["wantCount"] = json!(want_count);
+            match public_awesome_detail(&state, "", &item_id).await {
+                Ok(detail) => {
+                    if let Some(want_count) = public_item_want_count(&detail) {
+                        item["wantCount"] = json!(want_count);
+                    } else if !first_missing_logged.swap(true, Ordering::Relaxed) {
+                        let data = detail.get("data").unwrap_or(&Value::Null);
+                        tracing::warn!(
+                            target: "peer_monitor",
+                            action = "want_count_detail_missing",
+                            item_id = %item_id,
+                            ret = %first_ret_string(&detail),
+                            data_keys = ?data.as_object().map(|object| object.keys().collect::<Vec<_>>()),
+                            "同行商品详情回包未包含可解析的想要数"
+                        );
+                    }
+                }
+                Err(error) => {
+                    if !first_request_failure_logged.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            target: "peer_monitor",
+                            action = "want_count_detail_request_failed",
+                            item_id = %item_id,
+                            error_class = %classify_public_detail_error(&error),
+                            upstream_ret = %error.strip_prefix("upstream_ret=").unwrap_or("unavailable"),
+                            "同行商品想要数详情请求失败"
+                        );
+                    }
                 }
             }
             item
@@ -1533,6 +1560,16 @@ async fn enrich_public_item_want_counts(state: &AppState, items: Vec<Value>) -> 
     .buffered(PEER_MONITOR_WANT_COUNT_CONCURRENCY)
     .collect()
     .await
+}
+
+fn classify_public_detail_error(error: &str) -> &'static str {
+    if error.starts_with("upstream_ret=") {
+        "upstream_business_error"
+    } else if error.contains("bootstrap") || error.contains("token") {
+        "public_session_error"
+    } else {
+        "transport_or_signing_error"
+    }
 }
 
 async fn fetch_all_public_timeline_cards(
@@ -4194,7 +4231,7 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0]["itemId"], "1046497410748");
         assert_eq!(cards[0]["price"], "0.10");
-        assert_eq!(cards[0]["wantCount"], 17);
+        assert!(cards[0].get("wantCount").is_none());
     }
 
     #[test]
@@ -4457,6 +4494,22 @@ mod tests {
                 "data": { "itemDO": { "wantCnt": 0 } }
             })),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn public_detail_business_errors_are_classified_from_upstream_ret() {
+        assert_eq!(
+            super::classify_public_detail_error("upstream_ret=FAIL_BIZ_FORBIDDEN"),
+            "upstream_business_error"
+        );
+        assert_eq!(
+            super::classify_public_detail_error("request bootstrap failed"),
+            "public_session_error"
+        );
+        assert_eq!(
+            super::classify_public_detail_error("connection timed out"),
+            "transport_or_signing_error"
         );
     }
 }
