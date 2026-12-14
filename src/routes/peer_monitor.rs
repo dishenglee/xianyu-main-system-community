@@ -1470,11 +1470,41 @@ async fn fetch_all_public_item_cards(
 }
 
 fn public_item_want_count(detail: &Value) -> Option<i64> {
-    detail
-        .get("data")
-        .and_then(|data| data.get("b2cItemDO"))
-        .and_then(|item| item.get("wantBuyCount"))
+    let data = detail.get("data")?;
+    let flow_data = data.get("flowData");
+    data.get("itemDO")
+        .and_then(|item| item.get("wantCnt"))
         .and_then(parse_nonnegative_integer)
+        .or_else(|| {
+            flow_data
+                .and_then(|flow| flow.get("body"))
+                .and_then(|body| body.get("sections"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|section| section.get("components").and_then(Value::as_array))
+                .flatten()
+                .find_map(|component| {
+                    component
+                        .get("data")
+                        .and_then(|component_data| component_data.get("wantCnt"))
+                        .and_then(parse_nonnegative_integer)
+                })
+        })
+        .or_else(|| {
+            flow_data
+                .and_then(|flow| flow.get("floating"))
+                .and_then(|floating| floating.get("components"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find_map(|component| {
+                    component
+                        .get("data")
+                        .and_then(|component_data| component_data.get("wantNum"))
+                        .and_then(parse_nonnegative_integer)
+                })
+        })
 }
 
 async fn enrich_public_item_want_counts(state: &AppState, items: Vec<Value>) -> Vec<Value> {
@@ -2912,8 +2942,8 @@ fn is_user_page_forbidden(payload: &Value) -> bool {
             !character.is_whitespace()
                 && !matches!(
                     character,
-                    ',' | '.' | ':' | ';' | '!' | '?' | '，' | '。' | '：' | '；' | '！'
-                        | '？' | '、' | '（' | '）' | '(' | ')' | '"' | '\''
+                        ',' | '.' | ':' | ';' | '!' | '?' | '，' | '。' | '：' | '；' | '！'
+                            | '？' | '、' | '（' | '）' | '(' | ')' | '"' | '\''
                 )
         })
         .collect();
@@ -3205,6 +3235,12 @@ mod tests {
         .execute(&pool)
         .await
         .expect("peer monitor item want count schema");
+        sqlx::raw_sql(include_str!(
+            "../../migrations/xianyu/0026_peer_monitor_reset_invalid_want_counts.sql"
+        ))
+        .execute(&pool)
+        .await
+        .expect("peer monitor want count reset");
         pool
     }
 
@@ -4389,24 +4425,38 @@ mod tests {
     }
 
     #[test]
-    fn public_item_want_count_reads_detail_metric_and_preserves_zero() {
+    fn public_item_want_count_reads_displayed_metric_and_ignores_default_metric() {
         assert_eq!(
             super::public_item_want_count(&serde_json::json!({
-                "data": { "b2cItemDO": { "wantBuyCount": 0 } }
+                "data": {
+                    "b2cItemDO": { "wantBuyCount": 0 },
+                    "itemDO": { "wantCnt": 3 }
+                }
             })),
-            Some(0)
+            Some(3)
         );
         assert_eq!(
             super::public_item_want_count(&serde_json::json!({
-                "data": { "b2cItemDO": { "wantBuyCount": "12" } }
+                "data": {
+                    "b2cItemDO": { "wantBuyCount": 0 },
+                    "flowData": { "body": { "sections": [{ "components": [
+                        { "data": { "wantCnt": "12" } }
+                    ] }] } }
+                }
             })),
             Some(12)
         );
         assert_eq!(
             super::public_item_want_count(&serde_json::json!({
-                "data": { "b2cItemDO": { "wantBuyCount": -1 } }
+                "data": { "b2cItemDO": { "wantBuyCount": 0 } }
             })),
             None
+        );
+        assert_eq!(
+            super::public_item_want_count(&serde_json::json!({
+                "data": { "itemDO": { "wantCnt": 0 } }
+            })),
+            Some(0)
         );
     }
 }
