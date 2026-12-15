@@ -210,7 +210,7 @@ async fn anonymous_public_h5_request_with_app_key_profile_and_raw(
 
     // The first response establishes the short-lived `_m_h5_tk` used to sign
     // the actual public request. Its payload is intentionally ignored.
-    let _ = anonymous_public_h5_once(
+    let (bootstrap_payload, _, bootstrap_status) = anonymous_public_h5_once(
         &client,
         &request_config,
         api,
@@ -222,10 +222,15 @@ async fn anonymous_public_h5_request_with_app_key_profile_and_raw(
         profile,
     )
     .await?;
-    let token = public_h5_sign_token(&cookies)
-        .ok_or_else(|| format!("anonymous public session bootstrap failed for {api}"))?;
+    let token = public_h5_sign_token(&cookies).ok_or_else(|| {
+        let cookie_names = cookies.keys().map(String::as_str).collect::<Vec<_>>().join(",");
+        format!(
+            "bootstrap_cookie_missing status={bootstrap_status} upstream_ret={} cookie_names={cookie_names}",
+            anonymous_public_ret_text(&bootstrap_payload)
+        )
+    })?;
 
-    anonymous_public_h5_once(
+    let (payload, body, _) = anonymous_public_h5_once(
         &client,
         &request_config,
         api,
@@ -236,7 +241,8 @@ async fn anonymous_public_h5_request_with_app_key_profile_and_raw(
         &mut cookies,
         profile,
     )
-    .await
+    .await?;
+    Ok((payload, body))
 }
 
 /// Calls a public H5 endpoint with its required app key and browser profile.
@@ -274,7 +280,7 @@ async fn anonymous_public_h5_once(
     extra_params: &[(String, String)],
     cookies: &mut BTreeMap<String, String>,
     profile: H5RequestProfile,
-) -> Result<(Value, String), String> {
+) -> Result<(Value, String, u16), String> {
     let timestamp = utils::unix_millis_now().to_string();
     let sign = format!(
         "{:x}",
@@ -311,13 +317,26 @@ async fn anonymous_public_h5_once(
         .send()
         .await
         .map_err(|error| error.to_string())?;
+    let status = response.status().as_u16();
     merge_public_h5_cookies(cookies, response.headers());
     let body = response.text().await.map_err(|error| error.to_string())?;
     if body.trim().is_empty() {
         return Err(format!("{api} returned an empty response"));
     }
     let payload = serde_json::from_str(&body).map_err(|error| error.to_string())?;
-    Ok((payload, body))
+    Ok((payload, body, status))
+}
+
+fn anonymous_public_ret_text(payload: &Value) -> String {
+    match payload.get("ret") {
+        Some(Value::Array(values)) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(";"),
+        Some(Value::String(value)) => value.clone(),
+        _ => "missing".to_string(),
+    }
 }
 
 fn merge_public_h5_cookies(

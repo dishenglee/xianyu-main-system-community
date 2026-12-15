@@ -1548,7 +1548,7 @@ async fn enrich_public_item_want_counts(state: &AppState, items: Vec<Value>) -> 
                             action = "want_count_detail_request_failed",
                             item_id = %item_id,
                             error_class = %classify_public_detail_error(&error),
-                            upstream_ret = %error.strip_prefix("upstream_ret=").unwrap_or("unavailable"),
+                            upstream_ret = %public_detail_error_upstream_ret(&error),
                             "同行商品想要数详情请求失败"
                         );
                     }
@@ -1563,13 +1563,22 @@ async fn enrich_public_item_want_counts(state: &AppState, items: Vec<Value>) -> 
 }
 
 fn classify_public_detail_error(error: &str) -> &'static str {
-    if error.starts_with("upstream_ret=") {
+    if error.contains("bootstrap_cookie_missing") {
+        "bootstrap_cookie_missing"
+    } else if error.starts_with("upstream_ret=") {
         "upstream_business_error"
     } else if error.contains("bootstrap") || error.contains("token") {
         "public_session_error"
     } else {
         "transport_or_signing_error"
     }
+}
+
+fn public_detail_error_upstream_ret(error: &str) -> &str {
+    error
+        .split_once("upstream_ret=")
+        .map(|(_, ret)| ret.split(" cookie_names=").next().unwrap_or(ret))
+        .unwrap_or("unavailable")
 }
 
 async fn fetch_all_public_timeline_cards(
@@ -4510,6 +4519,18 @@ mod tests {
         assert_eq!(
             super::classify_public_detail_error("connection timed out"),
             "transport_or_signing_error"
+        );
+        assert_eq!(
+            super::classify_public_detail_error(
+                "bootstrap_cookie_missing status=403 upstream_ret=FAIL_SYS_USER_VALIDATE cookie_names="
+            ),
+            "bootstrap_cookie_missing"
+        );
+        assert_eq!(
+            super::public_detail_error_upstream_ret(
+                "bootstrap_cookie_missing status=403 upstream_ret=FAIL_SYS_USER_VALIDATE cookie_names=_tb_token_"
+            ),
+            "FAIL_SYS_USER_VALIDATE"
         );
     }
 }
