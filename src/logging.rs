@@ -343,8 +343,20 @@ fn push_log(entry: LogEntry) {
 }
 
 fn next_sequence() -> u64 {
-    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-    SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    static SEQUENCE: OnceLock<AtomicU64> = OnceLock::new();
+    let initial = sequence_seed(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    );
+    SEQUENCE
+        .get_or_init(|| AtomicU64::new(initial))
+        .fetch_add(1, Ordering::Relaxed)
+}
+
+fn sequence_seed(epoch_millis: u128) -> u64 {
+    epoch_millis.saturating_mul(1_000).min(u64::MAX as u128) as u64
 }
 
 fn log_buffer() -> &'static Arc<Mutex<VecDeque<LogEntry>>> {
@@ -402,6 +414,14 @@ mod tests {
     #[test]
     fn env_flag_value_enabled_defaults_to_false() {
         assert!(!env_flag_value_enabled(None));
+    }
+
+    #[test]
+    fn sequence_seed_advances_across_process_start_times() {
+        let previous_process = sequence_seed(1_800_000_000_000);
+        let next_process = sequence_seed(1_800_000_000_001);
+        assert!(next_process > previous_process);
+        assert!(next_process <= (1_u64 << 53) - 1);
     }
 
     #[test]
