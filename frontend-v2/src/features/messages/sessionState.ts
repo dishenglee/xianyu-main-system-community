@@ -56,6 +56,7 @@ export function normalizeSessionField(value, field = 'text') {
   if (!text) return ''
   if (PLACEHOLDER_TEXT.has(text)) return ''
   if (field === 'peerNick') {
+    if (/快给ta一个评价/i.test(text)) return ''
     if (/^(用户_|tbNick_)/i.test(text)) return ''
     if (/^\d+$/.test(text)) return ''
   }

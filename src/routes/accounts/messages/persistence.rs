@@ -99,12 +99,36 @@ pub async fn persist_message_sessions(
                 unread_count = excluded.unread_count,
                 peer_uid = CASE WHEN TRIM(excluded.peer_uid) <> '' THEN excluded.peer_uid ELSE message_live_state.peer_uid END,
                 peer_nick = CASE
-                    WHEN TRIM(excluded.peer_nick) = '' THEN message_live_state.peer_nick
+                    WHEN TRIM(excluded.peer_nick) = '' THEN CASE WHEN (
+                            message_live_state.peer_nick IN (
+                                '你有一条新消息', '您有一条新消息', '交易消息',
+                                '未知', '未知会话', '未知账号', '未知客户'
+                            )
+                            OR lower(message_live_state.peer_nick) LIKE '%快给ta一个评价%'
+                            OR message_live_state.peer_nick LIKE '%待付款%'
+                            OR message_live_state.peer_nick LIKE '%等待你发货%'
+                            OR message_live_state.peer_nick LIKE '%待发货%'
+                            OR message_live_state.peer_nick LIKE '%记得及时发货%'
+                            OR message_live_state.peer_nick LIKE '%去发货%'
+                            OR message_live_state.peer_nick LIKE '%退款成功%'
+                            OR message_live_state.peer_nick LIKE '%闲鱼小红花%'
+                            OR message_live_state.peer_nick LIKE '用户_%'
+                            OR message_live_state.peer_nick LIKE 'tbNick_%'
+                            OR (
+                                TRIM(message_live_state.peer_uid) <> ''
+                                AND message_live_state.peer_nick = message_live_state.peer_uid
+                            )
+                            OR (
+                                message_live_state.peer_nick GLOB '[0-9]*'
+                                AND message_live_state.peer_nick NOT GLOB '*[^0-9]*'
+                            )
+                         ) THEN '' ELSE message_live_state.peer_nick END
                     WHEN (
                             excluded.peer_nick IN (
                                 '你有一条新消息', '您有一条新消息', '交易消息',
                                 '未知', '未知会话', '未知账号', '未知客户'
                             )
+                            OR lower(excluded.peer_nick) LIKE '%快给ta一个评价%'
                             OR excluded.peer_nick LIKE '%待付款%'
                             OR excluded.peer_nick LIKE '%等待你发货%'
                             OR excluded.peer_nick LIKE '%待发货%'
@@ -123,12 +147,12 @@ pub async fn persist_message_sessions(
                                 AND excluded.peer_nick NOT GLOB '*[^0-9]*'
                             )
                          )
-                         AND TRIM(message_live_state.peer_nick) <> ''
-                         AND NOT (
+                         THEN CASE WHEN (
                             message_live_state.peer_nick IN (
                                 '你有一条新消息', '您有一条新消息', '交易消息',
                                 '未知', '未知会话', '未知账号', '未知客户'
                             )
+                            OR lower(message_live_state.peer_nick) LIKE '%快给ta一个评价%'
                             OR message_live_state.peer_nick LIKE '%待付款%'
                             OR message_live_state.peer_nick LIKE '%等待你发货%'
                             OR message_live_state.peer_nick LIKE '%待发货%'
@@ -146,8 +170,7 @@ pub async fn persist_message_sessions(
                                 message_live_state.peer_nick GLOB '[0-9]*'
                                 AND message_live_state.peer_nick NOT GLOB '*[^0-9]*'
                             )
-                         )
-                        THEN message_live_state.peer_nick
+                         ) THEN '' ELSE message_live_state.peer_nick END
                     ELSE excluded.peer_nick
                 END,
                 peer_role = CASE WHEN TRIM(excluded.peer_role) <> '' THEN excluded.peer_role ELSE message_live_state.peer_role END,
@@ -1874,6 +1897,50 @@ mod tests {
                 "placeholder {placeholder:?} should not overwrite real nick"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn persist_message_sessions_clears_stale_evaluation_prompt_nickname() {
+        let pool = setup_pool().await;
+        let uid = "uid-1";
+        let session_id = "session-evaluation";
+
+        persist_message_sessions(
+            &pool,
+            uid,
+            &[MessageSessionIdentity {
+                session_id: session_id.to_string(),
+                session_type: 1,
+                peer_uid: "peer-1".to_string(),
+                peer_nick: "快给ta一个评价吧～".to_string(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+
+        persist_message_sessions(
+            &pool,
+            uid,
+            &[MessageSessionIdentity {
+                session_id: session_id.to_string(),
+                session_type: 1,
+                peer_uid: "peer-1".to_string(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+
+        let row = sqlx::query(
+            "SELECT peer_nick FROM message_live_state WHERE uid = ? AND session_id = ?",
+        )
+        .bind(uid)
+        .bind(session_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("peer_nick"), "");
     }
 
     #[tokio::test]

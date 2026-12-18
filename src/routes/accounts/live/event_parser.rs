@@ -13,7 +13,8 @@ use crate::routes::accounts::messages::{
     extract_peer_uid_from_reminder_url, is_self_message, json_array, json_i64, json_object,
     json_string, message_uids_match, message_user_display, normalize_message_content,
     normalize_message_session_identity_from_session, peer_nick_needs_fallback,
-    sanitized_peer_nick_candidate, sender_user_id, LiveMessageEvent,
+    sanitized_peer_nick_candidate, sender_user_id, trade_roles_from_order_detail_url,
+    LiveMessageEvent,
 };
 
 pub(crate) fn parse_ws_json_frame(
@@ -861,6 +862,7 @@ fn parse_numeric_live_sync_message(current_uid: &str, message: &Value) -> Option
     let mut image_url = String::new();
     let mut content_type = 0_i64;
     let mut card_meta = String::new();
+    let mut explicit_trade_roles = None;
     let content_data = json_object(inner.get("6"));
     if !content_data.is_empty() {
         let content_inner = json_object(content_data.get("3"));
@@ -975,6 +977,7 @@ fn parse_numeric_live_sync_message(current_uid: &str, message: &Value) -> Option
                     json_string(item.get("targetUrl")),
                     json_string(ex.get("targetUrl")),
                 ]);
+                explicit_trade_roles = trade_roles_from_order_detail_url(&link_url);
                 card_meta = serde_json::to_string(&json!({
                     "sellerNick": seller_nick,
                     "sellerAvatar": seller_avatar,
@@ -1080,16 +1083,9 @@ fn parse_numeric_live_sync_message(current_uid: &str, message: &Value) -> Option
     }
 
     let sender_uid_out = sender_uid.clone();
-    let self_role = if is_self && !peer_uid_from_reminder.is_empty() {
-        "buyer".to_string()
-    } else {
-        String::new()
-    };
-    let peer_role = if is_self && !peer_uid_from_reminder.is_empty() {
-        "seller".to_string()
-    } else {
-        String::new()
-    };
+    let (self_role, peer_role) = explicit_trade_roles
+        .map(|(self_role, peer_role)| (self_role.to_string(), peer_role.to_string()))
+        .unwrap_or_default();
     Some(LiveMessageEvent {
         session_id,
         session_type,
@@ -1440,6 +1436,8 @@ mod tests {
         assert_eq!(event.text, "请包装好商品，并按我在闲鱼上提供的地址发货");
         assert_eq!(event.title, "我已付款，等待你发货");
         assert_eq!(event.preview, "请包装好商品，并按我在闲鱼上提供的地址发货");
+        assert_eq!(event.self_role, "seller");
+        assert_eq!(event.peer_role, "buyer");
         let meta: Value = serde_json::from_str(&event.card_meta).expect("card meta json");
         assert_eq!(
             meta["linkUrl"],
@@ -1469,8 +1467,8 @@ mod tests {
         assert_eq!(event.session_id, "61915880115");
         assert_eq!(event.peer_uid, "2609769497");
         assert_eq!(event.peer_nick, "san丹530");
-        assert_eq!(event.peer_role, "seller");
-        assert_eq!(event.self_role, "buyer");
+        assert_eq!(event.peer_role, "");
+        assert_eq!(event.self_role, "");
         assert_eq!(event.item_id, "1049278015272");
         assert_eq!(event.text, "是 350 升的吗");
         assert!(event.is_self);

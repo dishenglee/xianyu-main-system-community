@@ -12,7 +12,8 @@ use crate::xianyu_client::LocationContext;
 use super::{
     coerce_mtop_data, json_array, json_bool, json_i64, json_object, json_string,
     load_single_session_info, peer_nick_needs_fallback, sanitized_peer_nick_candidate,
-    MessageHistoryEntry, MessageHistoryPage, MessageSessionIdentity, NormalizedMessageContent,
+    trade_roles_from_order_detail_url, MessageHistoryEntry, MessageHistoryPage,
+    MessageSessionIdentity, NormalizedMessageContent,
 };
 
 pub use normalize_content::normalize_message_content;
@@ -790,6 +791,19 @@ pub fn normalize_message_history(response: &Value, current_uid: &str) -> Message
         });
     }
 
+    if session.session_type == 1 {
+        for message in messages.iter().rev() {
+            let card_meta =
+                serde_json::from_str::<Value>(&message.card_meta).unwrap_or(Value::Null);
+            let link_url = json_string(card_meta.get("linkUrl"));
+            if let Some((self_role, peer_role)) = trade_roles_from_order_detail_url(&link_url) {
+                session.self_role = self_role.to_string();
+                session.peer_role = peer_role.to_string();
+                break;
+            }
+        }
+    }
+
     if let Some(last_message) = messages.last() {
         session.summary = if !last_message.preview.trim().is_empty() {
             last_message.preview.clone()
@@ -1437,5 +1451,64 @@ mod tests {
 
         assert_eq!(page.session.peer_uid, "842144413");
         assert_eq!(page.session.peer_nick, "猫爪电竞");
+    }
+
+    #[test]
+    fn evaluation_reminder_is_not_the_peer_and_order_card_sets_account_role() {
+        let payload = json!({
+            "data": {
+                "sessionId": "session-roles",
+                "type": 1,
+                "messages": [
+                    {
+                        "messageUuid": "incoming-chat",
+                        "version": 10,
+                        "timeStamp": 10,
+                        "content": { "contentType": 1, "text": { "text": "收到" } },
+                        "senderInfo": { "userId": "buyer-1", "nick": "真实买家", "fishNick": "真实买家" },
+                        "sessionInfo": {
+                            "sessionId": "session-roles",
+                            "sessionType": 1,
+                            "users": [
+                                { "userId": "seller-1", "nick": "卖家", "fishNick": "卖家" },
+                                { "userId": "buyer-1", "nick": "快给ta一个评价吧～", "fishNick": "快给ta一个评价吧～" }
+                            ]
+                        }
+                    },
+                    {
+                        "messageUuid": "evaluation-reminder",
+                        "version": 20,
+                        "timeStamp": 20,
+                        "content": {
+                            "contentType": 26,
+                            "dxCard": {
+                                "item": {
+                                    "main": {
+                                        "targetUrl": "fleamarket://order_detail?id=order-1&role=Seller",
+                                        "exContent": { "title": "快给ta一个评价吧～" }
+                                    }
+                                }
+                            }
+                        },
+                        "senderInfo": { "userId": "buyer-1", "nick": "快给ta一个评价吧～", "fishNick": "快给ta一个评价吧～" },
+                        "sessionInfo": {
+                            "sessionId": "session-roles",
+                            "sessionType": 1,
+                            "users": [
+                                { "userId": "seller-1", "nick": "卖家", "fishNick": "卖家" },
+                                { "userId": "buyer-1", "nick": "快给ta一个评价吧～", "fishNick": "快给ta一个评价吧～" }
+                            ]
+                        }
+                    }
+                ]
+            }
+        });
+
+        let page = normalize_message_history(&payload, "seller-1");
+
+        assert_eq!(page.session.peer_nick, "真实买家");
+        assert_eq!(page.session.self_role, "seller");
+        assert_eq!(page.session.peer_role, "buyer");
+        assert_eq!(page.messages[1].sender_nick, "");
     }
 }

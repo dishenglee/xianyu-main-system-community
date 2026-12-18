@@ -483,6 +483,10 @@ fn peer_nick_is_system_copy(nick: &str) -> bool {
         return true;
     }
 
+    if nick.to_ascii_lowercase().contains("快给ta一个评价") {
+        return true;
+    }
+
     if nick.contains("闲鱼小红花") {
         return true;
     }
@@ -499,6 +503,21 @@ fn peer_nick_is_system_copy(nick: &str) -> bool {
     ORDER_COPY_PATTERNS
         .iter()
         .any(|pattern| nick.contains(pattern))
+}
+
+pub(crate) fn trade_roles_from_order_detail_url(
+    raw_url: &str,
+) -> Option<(&'static str, &'static str)> {
+    let parsed = url::Url::parse(raw_url).ok()?;
+    let role = parsed
+        .query_pairs()
+        .find(|(key, _)| key.eq_ignore_ascii_case("role"))
+        .map(|(_, value)| value.to_ascii_lowercase())?;
+    match role.as_str() {
+        "seller" => Some(("seller", "buyer")),
+        "buyer" => Some(("buyer", "seller")),
+        _ => None,
+    }
 }
 
 pub(crate) fn sanitized_peer_nick_candidate(peer_nick: &str, peer_uid: &str) -> String {
@@ -518,12 +537,30 @@ mod tests {
     fn placeholder_copy_requires_peer_nick_fallback() {
         assert!(peer_nick_needs_fallback("你有一条新消息", "peer-1"));
         assert!(peer_nick_needs_fallback("您有一条新消息", "peer-1"));
+        assert!(peer_nick_needs_fallback("快给ta一个评价吧～", "peer-1"));
+        assert!(peer_nick_needs_fallback("快给TA一个评价吧～", "peer-1"));
         assert!(peer_nick_needs_fallback("买家已拍下，待付款", "peer-1"));
         assert!(peer_nick_needs_fallback(
             "卖家人不错？送Ta闲鱼小红花",
             "peer-1"
         ));
         assert!(!peer_nick_needs_fallback("真实买家昵称", "peer-1"));
+    }
+
+    #[test]
+    fn order_detail_role_is_relative_to_the_current_account() {
+        assert_eq!(
+            super::trade_roles_from_order_detail_url("fleamarket://order_detail?id=1&role=Seller"),
+            Some(("seller", "buyer"))
+        );
+        assert_eq!(
+            super::trade_roles_from_order_detail_url("fleamarket://order_detail?id=2&role=Buyer"),
+            Some(("buyer", "seller"))
+        );
+        assert_eq!(
+            super::trade_roles_from_order_detail_url("fleamarket://message_chat?sid=1"),
+            None
+        );
     }
 }
 

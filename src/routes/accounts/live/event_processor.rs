@@ -354,6 +354,7 @@ async fn history_message_exists_any_identity(
 fn merge_live_event_with_identity(event: &mut LiveMessageEvent, session: &Value) {
     let peer_uid = json_string(session.get("peerUid"));
     let peer_nick = json_string(session.get("peerNick"));
+    let cached_peer_nick_is_valid = !peer_nick_needs_fallback(&peer_nick, &peer_uid);
     let peer_logo = json_string(session.get("peerLogo"));
     let peer_role = json_string(session.get("peerRole"));
     let self_role = json_string(session.get("selfRole"));
@@ -364,7 +365,7 @@ fn merge_live_event_with_identity(event: &mut LiveMessageEvent, session: &Value)
     if event.peer_uid.trim().is_empty() {
         event.peer_uid = peer_uid;
     }
-    if peer_nick_needs_fallback(&event.peer_nick, &event.peer_uid) {
+    if peer_nick_needs_fallback(&event.peer_nick, &event.peer_uid) && cached_peer_nick_is_valid {
         event.peer_nick = peer_nick;
     }
     if event.peer_logo.trim().is_empty() {
