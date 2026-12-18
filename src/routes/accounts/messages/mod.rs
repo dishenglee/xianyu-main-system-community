@@ -42,7 +42,7 @@ pub(super) use history::pc_message_history;
 pub(super) use persistence::{history_row_to_value, load_sessions_for_uid};
 pub(crate) use persistence::{
     load_single_session_info, load_trusted_single_session_info, persist_message_history_page,
-    persist_message_sessions,
+    persist_message_sessions, persist_peer_profile_for_account,
 };
 pub(super) use sessions::{
     pc_mark_session_read, pc_message_headinfo, pc_session_info, pc_sessions, pc_sessions_batch,

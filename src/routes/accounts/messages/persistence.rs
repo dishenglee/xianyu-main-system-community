@@ -211,6 +211,33 @@ pub async fn persist_message_sessions(
     Ok(())
 }
 
+pub async fn persist_peer_profile_for_account(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    uid: &str,
+    peer_uid: &str,
+    peer_nick: &str,
+    peer_logo: &str,
+) -> Result<(), sqlx::Error> {
+    if peer_uid.trim().is_empty() || (peer_nick.trim().is_empty() && peer_logo.trim().is_empty()) {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        UPDATE message_live_state
+        SET peer_nick = CASE WHEN TRIM(?3) <> '' THEN ?3 ELSE peer_nick END,
+            peer_logo = CASE WHEN TRIM(?4) <> '' THEN ?4 ELSE peer_logo END
+        WHERE uid = ?1 AND peer_uid = ?2 AND session_type = 1
+        "#,
+    )
+    .bind(uid)
+    .bind(peer_uid)
+    .bind(peer_nick)
+    .bind(peer_logo)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn cached_session_unread_override(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     uid: &str,
@@ -977,7 +1004,7 @@ mod tests {
 
     use super::{
         history_row_to_value, load_sessions_for_uid, persist_message_history_page,
-        persist_message_sessions, sort_session_values,
+        persist_message_sessions, persist_peer_profile_for_account, sort_session_values,
     };
     use crate::routes::accounts::messages::{
         MessageHistoryEntry, MessageHistoryPage, MessageSessionIdentity,
@@ -1051,6 +1078,56 @@ mod tests {
         .await
         .unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn authoritative_peer_profile_reconciles_avatar_across_trade_sessions() {
+        let pool = setup_pool().await;
+        for (session_id, logo) in [
+            ("seller-order", "https://img.example.com/seller-side.jpg"),
+            ("buyer-order", "https://img.example.com/buyer-side.jpg"),
+        ] {
+            persist_message_sessions(
+                &pool,
+                "account-1",
+                &[MessageSessionIdentity {
+                    session_id: session_id.to_string(),
+                    session_type: 1,
+                    peer_uid: "peer-1".to_string(),
+                    peer_nick: "联系人".to_string(),
+                    peer_logo: logo.to_string(),
+                    ..Default::default()
+                }],
+            )
+            .await
+            .unwrap();
+        }
+
+        persist_peer_profile_for_account(
+            &pool,
+            "account-1",
+            "peer-1",
+            "联系人",
+            "https://img.example.com/current-profile.jpg",
+        )
+        .await
+        .unwrap();
+
+        let logos = sqlx::query_scalar::<_, String>(
+            "SELECT peer_logo FROM message_live_state WHERE uid = ? AND peer_uid = ? ORDER BY session_id",
+        )
+        .bind("account-1")
+        .bind("peer-1")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            logos,
+            vec![
+                "https://img.example.com/current-profile.jpg",
+                "https://img.example.com/current-profile.jpg"
+            ]
+        );
     }
 
     #[tokio::test]

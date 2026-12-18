@@ -32,6 +32,7 @@ use super::{
     normalize_message_content, normalize_message_history,
     normalize_message_session_identity_from_session, normalize_message_sessions,
     peer_nick_needs_fallback, persist_message_history_page, persist_message_sessions,
+    persist_peer_profile_for_account, sanitized_peer_nick_candidate,
     successful_message_protocol_h5_request, ApiResult, MessageHistoryEntry, MessageHistoryPage,
     MessageSessionIdentity, ResponseError, MAX_SESSION_LIST_LIMIT, WX_MESSAGE_SESSION_TYPES,
 };
@@ -910,8 +911,16 @@ async fn enrich_missing_peer_profiles(state: &AppState, uid: &str) -> Result<(),
                  OR peer_nick IN ('你有一条新消息', '您有一条新消息')
                  OR peer_nick LIKE '用户_%'
                  OR peer_nick LIKE 'tbNick_%'
-             )"#,
+                 OR peer_uid IN (
+                     SELECT peer_uid FROM message_live_state
+                     WHERE uid = ? AND session_type = 1 AND TRIM(peer_uid) <> ''
+                     GROUP BY peer_uid
+                     HAVING COUNT(DISTINCT NULLIF(TRIM(peer_logo), '')) > 1
+                 )
+             )
+           ORDER BY last_message_ts DESC"#,
     )
+    .bind(uid)
     .bind(uid)
     .fetch_all(state.storage().live_state())
     .await
@@ -924,11 +933,15 @@ async fn enrich_missing_peer_profiles(state: &AppState, uid: &str) -> Result<(),
 
     let semaphore = Arc::new(Semaphore::new(5));
     let mut handles = Vec::with_capacity(rows.len());
+    let mut seen_peer_uids = std::collections::HashSet::new();
     for row in rows {
         use sqlx::Row as _;
         let session_id: String = row.get("session_id");
         let session_type: i64 = row.get("session_type");
         let peer_uid: String = row.get("peer_uid");
+        if !seen_peer_uids.insert(peer_uid.clone()) {
+            continue;
+        }
         let sem = semaphore.clone();
         let st = state.clone();
         let uid_owned = uid.to_string();
@@ -938,21 +951,30 @@ async fn enrich_missing_peer_profiles(state: &AppState, uid: &str) -> Result<(),
                 fetch_message_user_query(&st, &uid_owned, &session_id, session_type, &peer_uid)
                     .await
                     .ok()?;
-            let fish_nick = json_string(profile.get("fishNick"));
+            let profile_uid = json_string(profile.get("userId"));
+            if !profile_uid.is_empty() && profile_uid != peer_uid {
+                tracing::warn!(
+                    account_uid = %uid_owned,
+                    peer_uid = %peer_uid,
+                    profile_uid = %profile_uid,
+                    "discarding mismatched peer profile response"
+                );
+                return None;
+            }
+            let fish_nick =
+                sanitized_peer_nick_candidate(&message_user_display(&profile), &peer_uid);
             let logo = json_string(profile.get("logo"));
             if fish_nick.is_empty() && logo.is_empty() {
                 return None;
             }
-            let session = MessageSessionIdentity {
-                session_id,
-                session_type,
-                peer_uid,
-                peer_nick: fish_nick,
-                peer_logo: logo,
-                ..Default::default()
-            };
-            let _ =
-                persist_message_sessions(st.storage().live_state(), &uid_owned, &[session]).await;
+            let _ = persist_peer_profile_for_account(
+                st.storage().live_state(),
+                &uid_owned,
+                &peer_uid,
+                &fish_nick,
+                &logo,
+            )
+            .await;
             Some(())
         }));
     }
