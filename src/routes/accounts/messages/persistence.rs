@@ -102,7 +102,7 @@ pub async fn persist_message_sessions(
                     WHEN TRIM(excluded.peer_nick) = '' THEN message_live_state.peer_nick
                     WHEN (
                             excluded.peer_nick IN (
-                                '你有一条新消息', '您有一条新消息',
+                                '你有一条新消息', '您有一条新消息', '交易消息',
                                 '未知', '未知会话', '未知账号', '未知客户'
                             )
                             OR excluded.peer_nick LIKE '%待付款%'
@@ -126,7 +126,7 @@ pub async fn persist_message_sessions(
                          AND TRIM(message_live_state.peer_nick) <> ''
                          AND NOT (
                             message_live_state.peer_nick IN (
-                                '你有一条新消息', '您有一条新消息',
+                                '你有一条新消息', '您有一条新消息', '交易消息',
                                 '未知', '未知会话', '未知账号', '未知客户'
                             )
                             OR message_live_state.peer_nick LIKE '%待付款%'

@@ -689,11 +689,15 @@ pub fn normalize_message_history(response: &Value, current_uid: &str) -> Message
         let sender = json_object(raw_object.get("senderInfo"));
 
         if (session.peer_uid.trim().is_empty()
+            || session.peer_uid.trim() == current_uid.trim()
             || peer_nick_needs_fallback(&session.peer_nick, &session.peer_uid))
             && !is_self_message(&sender, &session_info, current_uid)
         {
             let sender_uid = json_string(sender.get("userId"));
-            if !sender_uid.is_empty() && session.peer_uid.trim().is_empty() {
+            if !sender_uid.is_empty()
+                && (session.peer_uid.trim().is_empty()
+                    || session.peer_uid.trim() == current_uid.trim())
+            {
                 session.peer_uid = sender_uid;
             }
             let sender_nick = message_user_display(&sender);
@@ -1403,5 +1407,35 @@ mod tests {
         let page = normalize_message_history(&payload, "uid-self");
 
         assert_eq!(page.session.unread, 2);
+    }
+
+    #[test]
+    fn transaction_system_session_identity_is_replaced_by_incoming_buyer() {
+        let payload = json!({
+            "data": {
+                "sessionId": "70705880048",
+                "type": 1,
+                "messages": [{
+                    "messageUuid": "buyer-message",
+                    "version": 100,
+                    "timeStamp": 100,
+                    "content": { "contentType": 1, "text": { "text": "可以的" } },
+                    "senderInfo": { "userId": "842144413", "nick": "猫爪电竞", "fishNick": "猫爪电竞" },
+                    "sessionInfo": {
+                        "sessionId": "70705880048",
+                        "sessionType": 1,
+                        "users": [
+                            { "userId": "2217257135897", "nick": "写作专业户", "fishNick": "写作专业户" },
+                            { "userId": "2217257135897", "nick": "交易消息", "fishNick": "交易消息" }
+                        ]
+                    }
+                }]
+            }
+        });
+
+        let page = normalize_message_history(&payload, "2217257135897");
+
+        assert_eq!(page.session.peer_uid, "842144413");
+        assert_eq!(page.session.peer_nick, "猫爪电竞");
     }
 }

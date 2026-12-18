@@ -479,6 +479,10 @@ pub(crate) fn peer_nick_needs_fallback(peer_nick: &str, peer_uid: &str) -> bool 
 }
 
 fn peer_nick_is_system_copy(nick: &str) -> bool {
+    if nick == "交易消息" {
+        return true;
+    }
+
     if nick.contains("闲鱼小红花") {
         return true;
     }
