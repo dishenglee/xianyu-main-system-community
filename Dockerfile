@@ -9,6 +9,7 @@ FROM rust:1.90-bookworm AS backend
 WORKDIR /workspace
 ARG YUGUANJIA_GIT_SHA=unknown
 ENV YUGUANJIA_GIT_SHA=${YUGUANJIA_GIT_SHA}
+ENV LICENSE_PUBKEY_HEX=1a40f7c1a059652a1025a54d5397c717bfed94e4e494392537ba1f00e035ffcd
 COPY . ./
 COPY --from=frontend /workspace/static ./static
 RUN cargo build --locked --release --bin xianyu-rust-backend-full
