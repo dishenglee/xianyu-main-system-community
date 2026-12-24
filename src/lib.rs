@@ -221,6 +221,11 @@ pub async fn run_server(config: AppConfig) -> Result<ServerHandle, BootstrapErro
         "bootstrap starting"
     );
 
+    crate::license_runtime::ensure_sign_license_context_from_disk(
+        &config.sqlite.data_dir,
+        &config.xianyu.control_plane_cert_pins,
+    )
+    .await;
     let listener = TcpListener::bind(config.bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let state = AppState::bootstrap(config).await?;
