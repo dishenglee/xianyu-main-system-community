@@ -109,6 +109,7 @@ export const HUB_PRESETS: Record<string, HubTab[]> = {
     { to: '/keywords',        label: '关键词回复' },
     { to: '/item-replies',    label: '默认/商品回复' },
     { to: '/offline-reply',   label: '不在线回复' },
+    { to: '/external-info',   label: '站外信息自动发送' },
     { to: '/ai-replies',      label: 'AI回复' },
     { to: '/tasks',           label: '评论任务' },
     { to: '/delivery',        label: '自动发货' },

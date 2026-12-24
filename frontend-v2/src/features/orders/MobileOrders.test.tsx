@@ -35,6 +35,7 @@ function makeOrdersState() {
     groups: [],
     syncingUids: {},
     requestingRedFlowerIds: {},
+    remindingReceiptIds: {},
     allOrders,
     accountStats: [{ uid: 'uid-1', nick: '测试账号', total: allOrders.length, waitSendCount: 0, overdueCount: 0, lastSyncedAt: 0 }],
     totalWaitSend: 0,
@@ -59,6 +60,7 @@ function makeOrdersState() {
     handleClose: vi.fn(),
     handleAdjustPrice: vi.fn(),
     handleRequestRedFlower: vi.fn(),
+    handleRemindReceipt: vi.fn(),
     handleShipmentSubmit: vi.fn(),
     copyAddress: vi.fn(),
   }
@@ -88,5 +90,39 @@ describe('MobileOrders layout', () => {
     render(<MobileOrders />)
 
     expect(screen.getAllByRole('button', { name: '求小红花' })).toHaveLength(4)
+  })
+
+  it('exposes 提醒收货 only for sent mobile orders', () => {
+    ordersState.current.allOrders = [
+      {
+        _uid: 'uid-1',
+        _nick: '测试账号',
+        orderId: 'SENT-MOBILE-1',
+        bizOrderId: 'SENT-MOBILE-1',
+        title: '待收货订单',
+        status: 'WAIT_BUYER_CONFIRM',
+        statusText: '等待买家确认收货',
+        buyerNick: '测试买家',
+        price: '10',
+        orderCreated: '2026-07-05 11:47:00',
+      },
+      {
+        _uid: 'uid-1',
+        _nick: '测试账号',
+        orderId: 'WAIT-SEND-MOBILE-1',
+        bizOrderId: 'WAIT-SEND-MOBILE-1',
+        title: '待发货订单',
+        status: 'WAIT_SELLER_SEND',
+        statusText: '等待卖家发货',
+        buyerNick: '测试买家',
+        price: '10',
+        orderCreated: '2026-07-05 11:47:00',
+      },
+    ]
+
+    render(<MobileOrders />)
+
+    expect(screen.getByRole('button', { name: '提醒收货' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '提醒收货' })).toHaveLength(1)
   })
 })

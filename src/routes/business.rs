@@ -75,6 +75,26 @@ pub fn router() -> Router<AppState> {
             get(get_offline_reply).put(sync_offline_reply),
         )
         .route(
+            crate::sealed_protocol::sealed_str!("/external-info/rules/:cookie_id"),
+            get(get_external_info_rules).put(put_external_info_rule),
+        )
+        .route(
+            crate::sealed_protocol::sealed_str!("/external-info/logs/:cookie_id"),
+            get(get_external_info_logs),
+        )
+        .route(
+            crate::sealed_protocol::sealed_str!("/external-info/contacts/:cookie_id"),
+            get(get_external_info_contacts).post(create_external_info_contact),
+        )
+        .route(
+            crate::sealed_protocol::sealed_str!("/external-info/contacts/:cookie_id/:contact_id"),
+            axum::routing::put(update_external_info_contact).delete(delete_external_info_contact),
+        )
+        .route(
+            crate::sealed_protocol::sealed_str!("/external-info/send/:cookie_id"),
+            axum::routing::post(send_external_info_contact),
+        )
+        .route(
             crate::sealed_protocol::sealed_str!("/cards/:card_or_cookie_id"),
             get(list_cards).put(update_card).delete(delete_card),
         )
@@ -89,6 +109,52 @@ pub fn router() -> Router<AppState> {
                 .put(update_delivery_rule)
                 .delete(delete_delivery_rule),
         )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalRulePayload { item_id: String, enabled: bool, contact_id: String, message_text: String }
+
+async fn get_external_info_rules(State(state):State<AppState>, Extension(identity):Extension<RequestIdentity>, Path(cookie_id):Path<String>) -> ApiResult {
+    let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?;
+    let rules=crate::business_auto::external_info::list_rules(&state,&uid).await.map_err(upstream_error)?;
+    Ok(ResponseJson(json!({"rules":rules})))
+}
+async fn get_external_info_logs(State(state):State<AppState>, Extension(identity):Extension<RequestIdentity>, Path(cookie_id):Path<String>) -> ApiResult {
+    let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?;
+    let logs=crate::business_auto::external_info::list_logs(&state,&uid).await.map_err(upstream_error)?;
+    Ok(ResponseJson(json!({"logs":logs})))
+}
+async fn put_external_info_rule(State(state):State<AppState>, Extension(identity):Extension<RequestIdentity>, Path(cookie_id):Path<String>, Json(payload):Json<ExternalRulePayload>) -> ApiResult {
+    let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?;
+    crate::business_auto::external_info::save_rule(&state,&uid,&payload.item_id,payload.enabled,&payload.contact_id,&payload.message_text).await.map_err(upstream_error)?;
+    Ok(ResponseJson(json!({"status":"ok"})))
+}
+async fn get_external_info_contacts(State(state):State<AppState>, Extension(identity):Extension<RequestIdentity>, Path(cookie_id):Path<String>, Query(ctx):Query<crate::business_auto::external_info::ContactContext>) -> ApiResult {
+    let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?;
+    Ok(ResponseJson(crate::business_auto::external_info::contacts(&state,&uid,&ctx).await.map_err(upstream_error)?))
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+struct ExternalContactPayload { context: crate::business_auto::external_info::ContactContext, contact_type:i64, contact_value:String, remark:String }
+async fn create_external_info_contact(State(state):State<AppState>,Extension(identity):Extension<RequestIdentity>,Path(cookie_id):Path<String>,Json(payload):Json<ExternalContactPayload>)->ApiResult{
+ let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?; let fields=json!({"formScene":"COMMON","contactType":payload.contact_type,"contactValue":payload.contact_value,"remark":payload.remark});
+ Ok(ResponseJson(crate::business_auto::external_info::mutate_contact(&state,&uid,&payload.context,"mtop.taobao.idle.ad.crm.seller.contact.save",fields).await.map_err(upstream_error)?))
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+struct ExistingExternalContactPayload { context:crate::business_auto::external_info::ContactContext, contact_value:Option<String>, remark:Option<String>, version:String }
+async fn update_external_info_contact(State(state):State<AppState>,Extension(identity):Extension<RequestIdentity>,Path((cookie_id,contact_id)):Path<(String,String)>,Json(payload):Json<ExistingExternalContactPayload>)->ApiResult{
+ let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?; let mut fields=json!({"contactId":contact_id,"version":payload.version}); if let Some(v)=payload.contact_value{fields["contactValue"]=json!(v)} if let Some(v)=payload.remark{fields["remark"]=json!(v)}
+ Ok(ResponseJson(crate::business_auto::external_info::mutate_contact(&state,&uid,&payload.context,"mtop.taobao.idle.ad.crm.seller.contact.update",fields).await.map_err(upstream_error)?))
+}
+async fn delete_external_info_contact(State(state):State<AppState>,Extension(identity):Extension<RequestIdentity>,Path((cookie_id,contact_id)):Path<(String,String)>,Json(payload):Json<ExistingExternalContactPayload>)->ApiResult{
+ let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?; let fields=json!({"contactId":contact_id,"version":payload.version});
+ Ok(ResponseJson(crate::business_auto::external_info::mutate_contact(&state,&uid,&payload.context,"mtop.taobao.idle.ad.crm.seller.contact.delete",fields).await.map_err(upstream_error)?))
+}
+#[derive(serde::Deserialize)] #[serde(rename_all="camelCase")] struct ExternalSendPayload { context:crate::business_auto::external_info::ContactContext, contact_id:String }
+async fn send_external_info_contact(State(state):State<AppState>,Extension(identity):Extension<RequestIdentity>,Path(cookie_id):Path<String>,Json(payload):Json<ExternalSendPayload>)->ApiResult{
+ let uid=resolve_business_cookie_scope(&state,&identity,&cookie_id).await?; Ok(ResponseJson(crate::business_auto::external_info::send(&state,&uid,&payload.context,&payload.contact_id).await.map_err(upstream_error)?))
 }
 
 async fn get_offline_reply(

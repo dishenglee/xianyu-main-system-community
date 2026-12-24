@@ -4,6 +4,7 @@
  * Each panel receives all needed data/callbacks as props — no internal state.
  */
 import { Inbox, MessageSquare, Package, RefreshCw, SendHorizontal } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 
 import { EmptyState } from '../../components/EmptyState'
 import { SensitiveValue, SensitiveVisibilityToggle, maskSensitiveText, useSensitiveAvatarInitial, useSensitiveHidden, useSensitiveText } from '../../components/SensitiveValue'
@@ -333,6 +334,7 @@ export function ConversationPanel({
   replyTarget?: { messageId: string; text: string } | null
   setReplyTarget?: (v: { messageId: string; text: string } | null) => void
 }) {
+  const navigate = useNavigate()
   const isSensitiveHidden = useSensitiveHidden()
   const safePeerLabel = useSensitiveText('buyer', peerLabel(selectedSession || {}))
   const safeAccountLabel = useSensitiveText('account', accountLabel(selectedSession || {}))
@@ -766,6 +768,9 @@ export function ConversationPanel({
             onSendItem={async (it) => { if (onSendItem) await onSendItem(it) }}
             onSendLocation={async (c) => { if (onSendLocation) await onSendLocation(c) }}
           />
+          <button type="button" className="btn-secondary btn-sm mt-2" onClick={() => navigate(`/external-info?uid=${encodeURIComponent(selectedSession?._uid || '')}&sessionId=${encodeURIComponent(selectedSession?.sessionId || '')}&receiverId=${encodeURIComponent(selectedSession?.peerUid || '')}&itemId=${encodeURIComponent(itemId)}`)}>
+            站外信息
+          </button>
           <div className="mt-1 flex items-stretch gap-2">
             <RichComposerTextarea
               rows={1}

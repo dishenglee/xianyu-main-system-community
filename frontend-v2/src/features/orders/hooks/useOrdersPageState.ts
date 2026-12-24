@@ -19,6 +19,7 @@ import {
   orderConsignRender,
   orderAdjustPrice,
   requestRedFlower,
+  remindReceipt,
   syncOrders,
   isSuccess,
   retMsg,
@@ -65,6 +66,7 @@ export function useOrdersPageState() {
   const [groups, setGroups] = useState<any[]>([])
   const [syncingUids, setSyncingUids] = useState<Record<string, boolean>>({})
   const [requestingRedFlowerIds, setRequestingRedFlowerIds] = useState<Record<string, boolean>>({})
+  const [remindingReceiptIds, setRemindingReceiptIds] = useState<Record<string, boolean>>({})
 
   // 发货弹层 / 表单
   const [shipModal, setShipModal] = useState<ShipModalState>(null)
@@ -95,6 +97,7 @@ export function useOrdersPageState() {
     setGroups([])
     setSyncingUids({})
     setRequestingRedFlowerIds({})
+    setRemindingReceiptIds({})
     setShipModal(null)
     setShipForm(initialShipForm)
     setShipMode('logistics')
@@ -431,6 +434,22 @@ export function useOrdersPageState() {
     }
   }, [notify, showConfirm])
 
+  const handleRemindReceipt = useCallback(async (uid: string, order: any) => {
+    if (kanbanStatusForOrder(order) !== 'sent') { notify.error('仅待收货订单可以提醒收货'); return }
+    const orderId = String(order?.bizOrderId || order?.orderId || '').trim()
+    if (!orderId) { notify.error('未找到订单号'); return }
+    const confirmed = await showConfirm('将通过闲鱼提醒买家确认收货，是否继续？', { title: '提醒收货', confirmLabel: '发送提醒' })
+    if (!confirmed) return
+    const requestKey = `${uid}:${orderId}`
+    setRemindingReceiptIds((prev) => ({ ...prev, [requestKey]: true }))
+    try {
+      const result = await remindReceipt(uid, orderId)
+      if (result?.ret && !isSuccess(result)) throw new Error(retMsg(result, '提醒收货失败'))
+      notify.success(retMsg(result?.upstream || result, '已发送提醒收货请求'))
+    } catch (e: any) { notify.error(e?.message || '提醒收货失败') }
+    finally { setRemindingReceiptIds((prev) => ({ ...prev, [requestKey]: false })) }
+  }, [notify, showConfirm])
+
   const handleConsignDummy = useCallback(async (uid: string, order: any) => {
     const confirmed = await showConfirm('确认无需物流发货？', { confirmLabel: '确认发货' })
     if (!confirmed) return
@@ -686,6 +705,7 @@ export function useOrdersPageState() {
     groups,
     syncingUids,
     requestingRedFlowerIds,
+    remindingReceiptIds,
     allOrders,
     accountStats,
     totalWaitSend,
@@ -713,6 +733,7 @@ export function useOrdersPageState() {
     handleClose,
     handleAdjustPrice,
     handleRequestRedFlower,
+    handleRemindReceipt,
     handleConsignDummy,
     handleConsign,
     handleShipmentSubmit,

@@ -22,6 +22,7 @@ export function DesktopOrders() {
     groups,
     syncingUids,
     requestingRedFlowerIds,
+    remindingReceiptIds,
     allOrders,
     accountStats,
     shipModal,
@@ -160,9 +161,11 @@ export function DesktopOrders() {
               onClose={handleClose}
               onDelete={handleDelete}
               onRequestRedFlower={handleRequestRedFlower}
+              onRemindReceipt={state.handleRemindReceipt}
               onSync={syncOne}
               syncingUids={syncingUids}
               requestingRedFlowerIds={requestingRedFlowerIds}
+              remindingReceiptIds={remindingReceiptIds}
             />
           </div>
         )}

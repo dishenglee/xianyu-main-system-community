@@ -30,6 +30,7 @@ export function MobileOrders() {
     groups,
     syncingUids,
     requestingRedFlowerIds,
+    remindingReceiptIds,
     allOrders,
     accountStats,
     totalWaitSend,
@@ -54,6 +55,7 @@ export function MobileOrders() {
     handleClose,
     handleAdjustPrice,
     handleRequestRedFlower,
+    handleRemindReceipt,
     handleShipmentSubmit,
     copyAddress,
   } = useOrdersPageState()
@@ -210,9 +212,11 @@ export function MobileOrders() {
                           onClose={handleClose}
                           onDelete={handleDelete}
                           onRequestRedFlower={handleRequestRedFlower}
+                          onRemindReceipt={handleRemindReceipt}
                           onSync={syncOne}
                           syncing={!!syncingUids[order._uid]}
                           requestingRedFlower={!!requestingRedFlowerIds?.[`${order._uid}:${order.bizOrderId || order.orderId}`]}
+                          remindingReceipt={!!remindingReceiptIds?.[`${order._uid}:${order.bizOrderId || order.orderId}`]}
                         />
                       ))}
                     </div>

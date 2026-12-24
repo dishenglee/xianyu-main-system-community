@@ -1,6 +1,7 @@
 // @ts-nocheck
 import {
   AlertTriangle,
+  LoaderCircle,
   PencilLine,
   RefreshCw,
   RotateCcw,
@@ -9,6 +10,7 @@ import {
   XCircle,
   Trash2,
   Flower2,
+  BellRing,
 } from 'lucide-react'
 import {
   KANBAN_META,
@@ -47,7 +49,7 @@ export function filterOrdersForList(orders, statusFilter, searchQuery) {
   })
 }
 
-export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onSync, syncingUids, requestingRedFlowerIds = {} }) {
+export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncingUids, requestingRedFlowerIds = {}, remindingReceiptIds = {} }) {
   if (!orders.length) {
     return (
       <div className="surface-card rounded-[14px] py-14 text-center text-[13px]" style={{ color: 'var(--text-secondary)' }}>
@@ -100,9 +102,11 @@ export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, on
                 onClose={onClose}
                 onDelete={onDelete}
                 onRequestRedFlower={onRequestRedFlower}
+                onRemindReceipt={onRemindReceipt}
                 onSync={onSync}
                 syncing={!!syncingUids[o._uid]}
                 requestingRedFlower={!!requestingRedFlowerIds[`${o._uid}:${o.bizOrderId || o.orderId}`]}
+                remindingReceipt={!!remindingReceiptIds[`${o._uid}:${o.bizOrderId || o.orderId}`]}
               />
             ))}
           </div>
@@ -112,7 +116,7 @@ export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, on
   )
 }
 
-function OrderRow({ o, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onSync, syncing, requestingRedFlower }) {
+function OrderRow({ o, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncing, requestingRedFlower, remindingReceipt }) {
   const maskedAccountNick = useSensitiveText('account', o._nick || '订单')
   const accountAvatarInitial = useSensitiveAvatarInitial(o._nick || '?')
   const kStatus = kanbanStatusForOrder(o)
@@ -230,6 +234,19 @@ function OrderRow({ o, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlo
             {isEnded(o) ? (
               <button onClick={() => onDelete(o._uid, o)} className={iconButtonClass} title="删除订单" aria-label="删除订单">
                 <Trash2 className="h-3.5 w-3.5" style={{ color: 'var(--text-secondary)' }} />
+              </button>
+            ) : null}
+            {kStatus === 'sent' ? (
+              <button
+                onClick={() => onRemindReceipt(o._uid, o)}
+                disabled={remindingReceipt}
+                aria-busy={remindingReceipt}
+                className={iconButtonClass}
+                style={{ background: 'var(--status-neutral-bg)', color: 'var(--status-neutral-text)' }}
+                title={remindingReceipt ? '正在发送提醒' : '提醒收货'}
+                aria-label="提醒收货"
+              >
+                {remindingReceipt ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <BellRing className="h-3.5 w-3.5" />}
               </button>
             ) : null}
             {isRedFlowerEligibleOrder(o) ? (

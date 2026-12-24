@@ -41,6 +41,8 @@ export const orderConsignDummy = (uid: string, bizOrderId: string) =>
   request('POST', '/api/order/consign_dummy', { uid, biz_order_id: bizOrderId })
 export const requestRedFlower = (uid: string, bizOrderId: string) =>
   request('POST', '/api/order/red-flower', { uid, biz_order_id: bizOrderId })
+export const remindReceipt = (uid: string, bizOrderId: string) =>
+  request('POST', '/api/order/remind-receipt', { uid, biz_order_id: bizOrderId })
 
 // ==================== 闲鱼币 ====================
 

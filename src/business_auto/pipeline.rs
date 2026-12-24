@@ -118,6 +118,12 @@ pub(crate) async fn process_incoming_message(
         return Ok(AutomationAction::None);
     }
 
+    if !crate::routes::accounts::messages::is_platform_notification_peer(&event.peer_nick) {
+        if let Err(error) = crate::business_auto::external_info::automatic_send(state, uid, event).await {
+            tracing::warn!(uid=%uid, session_id=%event.session_id, error=%error, "站外信息自动发送失败");
+        }
+    }
+
     bump_message_stat(state, uid, "received_message_count", 1).await;
     if crate::routes::accounts::messages::is_platform_notification_peer(&event.peer_nick) {
         bump_message_stat(state, uid, "notification_message_count", 1).await;

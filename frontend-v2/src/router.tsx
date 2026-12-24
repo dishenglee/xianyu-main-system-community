@@ -16,6 +16,7 @@ const ItemsPage = lazy(() => import('./features/items/ItemsPage'))
 const KeywordsPage = lazy(() => import('./features/keywords/KeywordsPage'))
 const ItemRepliesPage = lazy(() => import('./features/item-replies/ItemRepliesPage'))
 const OfflineReplyPage = lazy(() => import('./features/offline-reply/OfflineReplyPage'))
+const ExternalInfoPage = lazy(() => import('./features/external-info/ExternalInfoPage'))
 const AiRepliesPage = lazy(() => import('./features/ai-replies/AiRepliesPage'))
 const DeliveryPage = lazy(() => import('./features/delivery/DeliveryPage'))
 const OtherAutomationPage = lazy(() => import('./features/other-automation/OtherAutomationPage'))
@@ -91,6 +92,7 @@ export const router = createBrowserRouter([
       { path: 'keywords', element: wrap(<KeywordsPage />) },
       { path: 'item-replies', element: wrap(<ItemRepliesPage />) },
       { path: 'offline-reply', element: wrap(<OfflineReplyPage />) },
+      { path: 'external-info', element: wrap(<ExternalInfoPage />) },
       { path: 'ai-replies', element: wrap(<AiRepliesPage />) },
       { path: 'cards', element: <Navigate to="/delivery" replace /> },
       { path: 'delivery', element: wrap(<DeliveryPage />) },

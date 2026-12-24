@@ -388,6 +388,31 @@ pub(super) async fn order_red_flower(
     ))
 }
 
+pub(crate) async fn order_remind_receipt(
+    State(state): State<AppState>,
+    Extension(identity): Extension<RequestIdentity>,
+    Json(payload): Json<OrderPayload>,
+) -> ApiResult {
+    ensure_market_uid_access(&state, &identity, &payload.uid).await?;
+    ensure_order_belongs_to_uid(&state, &payload.uid, &payload.biz_order_id).await?;
+    let location = load_location_or_default(&state, &payload.uid).await;
+    let upstream = super::successful_upstream_h5_request(
+        &state,
+        &payload.uid,
+        crate::sealed_protocol::sealed_str!("com.taobao.idle.trade.consign.remind"),
+        "1.0",
+        json!({
+            "fishAdCode": location.fish_ad_code,
+            "gps": location.gps,
+            "latitude": location.latitude,
+            "longitude": location.longitude,
+            "orderId": payload.biz_order_id,
+        }),
+        Vec::new(),
+    ).await.map_err(ResponseError::internal_message)?;
+    Ok(ResponseJson(json!({"status":"ok","upstream":upstream})))
+}
+
 fn red_flower_eligible(order: &Value) -> bool {
     let status = value_to_string_lossy(order.get("status")).to_ascii_uppercase();
     let text = value_to_string_lossy(order.get("status_text"));

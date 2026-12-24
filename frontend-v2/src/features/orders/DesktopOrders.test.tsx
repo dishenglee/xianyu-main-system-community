@@ -9,6 +9,7 @@ const orderConsignRenderMock = vi.fn()
 const orderAdjustPriceMock = vi.fn()
 const orderDeleteMock = vi.fn()
 const requestRedFlowerMock = vi.fn()
+const remindReceiptMock = vi.fn()
 const syncOrdersMock = vi.fn()
 const accountStoreMock = {
   accounts: [{ uid: '90000000002', nick: '测试账号', status: 'active' }],
@@ -25,6 +26,7 @@ vi.mock('../../api/index', () => ({
   orderAdjustPrice: (...args) => orderAdjustPriceMock(...args),
   orderDelete: (...args) => orderDeleteMock(...args),
   requestRedFlower: (...args) => requestRedFlowerMock(...args),
+  remindReceipt: (...args) => remindReceiptMock(...args),
   orderClose: vi.fn(),
   orderConsign: vi.fn(),
   orderConsignDummy: vi.fn(),
@@ -65,12 +67,14 @@ describe('DesktopOrders status classification', () => {
     orderAdjustPriceMock.mockReset()
     orderDeleteMock.mockReset()
     requestRedFlowerMock.mockReset()
+    remindReceiptMock.mockReset()
     syncOrdersMock.mockReset()
     accountStoreMock.accounts = [{ uid: '90000000002', nick: '测试账号', status: 'active' }]
     accountStoreMock.loadAccounts.mockClear()
     orderAdjustPriceMock.mockResolvedValue({ ret: ['SUCCESS::调用成功'] })
     orderDeleteMock.mockResolvedValue({ ret: ['SUCCESS::调用成功'] })
     requestRedFlowerMock.mockResolvedValue({ success: true })
+    remindReceiptMock.mockResolvedValue({ ret: ['SUCCESS::调用成功'], upstream: { ret: ['SUCCESS::调用成功'] } })
     syncOrdersMock.mockResolvedValue({ ok: true })
     orderConsignRenderMock.mockResolvedValue({
       ret: ['SUCCESS::调用成功'],
@@ -547,6 +551,48 @@ describe('DesktopOrders status classification', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认请求' }))
     await waitFor(() => {
       expect(requestRedFlowerMock).toHaveBeenCalledWith('90000000002', 'DONE-RED-FLOWER-1')
+    })
+  })
+
+  it('only offers sent orders a confirmation-protected receipt reminder', async () => {
+    tradeSoldMock.mockResolvedValue({
+      _last_synced_at: 0,
+      orders: [
+        {
+          orderId: 'SENT-REMIND-1',
+          bizOrderId: 'SENT-REMIND-1',
+          title: '待收货订单',
+          status: 'WAIT_BUYER_CONFIRM',
+          statusText: '等待买家确认收货',
+          buyerNick: '测试买家',
+          price: '10',
+          orderCreated: '2026-05-02 11:30:00',
+        },
+        {
+          orderId: 'WAIT-SEND-NO-REMIND-1',
+          bizOrderId: 'WAIT-SEND-NO-REMIND-1',
+          title: '待发货订单',
+          status: 'WAIT_SELLER_SEND',
+          statusText: '等待卖家发货',
+          buyerNick: '测试买家',
+          price: '10',
+          orderCreated: '2026-05-02 11:30:00',
+        },
+      ],
+    })
+
+    renderPage()
+
+    await screen.findByText('SENT-REMIND-1')
+    const remindButton = screen.getByRole('button', { name: '提醒收货' })
+    expect(screen.getAllByRole('button', { name: '提醒收货' })).toHaveLength(1)
+    fireEvent.click(remindButton)
+    expect(await screen.findByText('将通过闲鱼提醒买家确认收货，是否继续？')).toBeTruthy()
+    expect(remindReceiptMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '发送提醒' }))
+    await waitFor(() => {
+      expect(remindReceiptMock).toHaveBeenCalledWith('90000000002', 'SENT-REMIND-1')
     })
   })
 })

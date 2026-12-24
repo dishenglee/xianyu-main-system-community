@@ -7,6 +7,8 @@ import {
   Truck,
   XCircle,
   Flower2,
+  BellRing,
+  LoaderCircle,
 } from 'lucide-react'
 import {
   KANBAN_META,
@@ -42,7 +44,7 @@ function formatRowTime(raw) {
 }
 
 // 移动端订单卡：商品主体优先扫读；第二行左侧昵称、右侧操作保持同一行。
-export function MobileOrderCard({ order, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onSync, syncing, requestingRedFlower }) {
+export function MobileOrderCard({ order, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncing, requestingRedFlower, remindingReceipt }) {
   const stage = kanbanStatusForOrder(order)
   const meta = KANBAN_META[stage] || KANBAN_META.unknown
   const overdueHours = getOverdueHours(order)
@@ -172,6 +174,11 @@ export function MobileOrderCard({ order, onShip, onAdjustPrice, onClose, onDelet
                   aria-label="删除订单"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+              {kanbanStatusForOrder(order) === 'sent' ? (
+                <button onClick={() => onRemindReceipt(order._uid, order)} className={actionButtonClass} style={actionStyle} title={remindingReceipt ? '正在发送提醒' : '提醒收货'} aria-label="提醒收货" disabled={remindingReceipt} aria-busy={remindingReceipt}>
+                  {remindingReceipt ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" /> : <BellRing className="w-3.5 h-3.5" />}
                 </button>
               ) : null}
               {isRedFlowerEligibleOrder(order) ? (

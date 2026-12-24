@@ -539,6 +539,23 @@ export const getOfflineReply = (cookieId: string, itemId: string, options: Reque
 export const syncOfflineReply = (cookieId: string, payload: OfflineReplySyncPayload, options: RequestOptions = {}) =>
   request<OfflineReplyResult>('PUT', `/api/offline-reply/${cookieId}`, payload, options)
 
+export const getExternalInfoRules = (cookieId: string, options: RequestOptions = {}) =>
+  request<{ rules: any[] }>('GET', `/api/external-info/rules/${cookieId}`, undefined, options)
+export const getExternalInfoLogs = (cookieId: string, options: RequestOptions = {}) =>
+  request<{ logs: any[] }>('GET', `/api/external-info/logs/${cookieId}`, undefined, options)
+export const saveExternalInfoRule = (cookieId: string, payload: { itemId: string; enabled: boolean; contactId: string; messageText: string }, options: RequestOptions = {}) =>
+  request('PUT', `/api/external-info/rules/${cookieId}`, payload, options)
+export const getExternalInfoContacts = (cookieId: string, context: { sessionId: string; receiverId: string; itemId: string }, options: RequestOptions = {}) =>
+  request<any>('GET', `/api/external-info/contacts/${cookieId}?${qs(context)}`, undefined, options)
+export const createExternalInfoContact = (cookieId: string, payload: any, options: RequestOptions = {}) =>
+  request<any>('POST', `/api/external-info/contacts/${cookieId}`, payload, options)
+export const updateExternalInfoContact = (cookieId: string, contactId: string, payload: any, options: RequestOptions = {}) =>
+  request<any>('PUT', `/api/external-info/contacts/${cookieId}/${contactId}`, payload, options)
+export const deleteExternalInfoContact = (cookieId: string, contactId: string, payload: any, options: RequestOptions = {}) =>
+  request<any>('DELETE', `/api/external-info/contacts/${cookieId}/${contactId}`, payload, options)
+export const sendExternalInfoContact = (cookieId: string, payload: any, options: RequestOptions = {}) =>
+  request<any>('POST', `/api/external-info/send/${cookieId}`, payload, options)
+
 export const getCards = (cookieId: string, options: RequestOptions = {}) =>
   request<Card[]>('GET', `/api/cards/${cookieId}`, undefined, options)
 export const bulkCreateCards = <T extends Partial<Card> = Partial<Card>>(cookieId: string, cards: T[], options: RequestOptions = {}) =>

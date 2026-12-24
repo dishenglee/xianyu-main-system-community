@@ -248,6 +248,10 @@ pub fn router() -> Router<AppState> {
             post(orders::order_red_flower),
         )
         .route(
+            crate::sealed_protocol::sealed_str!("/order/remind-receipt"),
+            post(orders::order_remind_receipt),
+        )
+        .route(
             crate::sealed_protocol::sealed_str!("/order/delete"),
             post(orders::order_delete),
         )
