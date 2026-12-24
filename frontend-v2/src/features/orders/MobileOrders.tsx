@@ -22,6 +22,7 @@ import { SensitiveValue, SensitiveVisibilityToggle } from '../../components/Sens
 import { MobileOrderCard } from './MobileOrderCard'
 import { MobileOrdersToolbar, MobileAccountDrawer } from './MobileOrderFilters'
 import { MobileShippingSheet } from './MobileShippingSheet'
+import { BatchOrderActions } from './BatchOrderActions'
 
 export function MobileOrders() {
   const {
@@ -64,6 +65,8 @@ export function MobileOrders() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [selectedOrders, setSelectedOrders] = useState({})
+  const [batchOpen, setBatchOpen] = useState(false)
 
   const boardOrders = acctFilter ? allOrders.filter((order) => order._uid === acctFilter) : allOrders
   const pendingCount = boardOrders.filter((order) => kanbanStatusForOrder(order) === 'pending').length
@@ -80,6 +83,12 @@ export function MobileOrders() {
   }
 
   const visibleOrders = filterOrdersForList(boardOrders, statusFilter, searchQuery)
+  const selectedOrderKeys = Object.keys(selectedOrders).filter(key => selectedOrders[key])
+  const selectedBatchOrders = boardOrders.filter(order => selectedOrderKeys.includes(`${order._uid}:${order.bizOrderId || order.orderId}`))
+  const toggleBatchOrder = order => setSelectedOrders(current => {
+    const key = `${order._uid}:${order.bizOrderId || order.orderId}`
+    return { ...current, [key]: !current[key] }
+  })
   const syncBusy = loading || Object.values(syncingUids || {}).some(Boolean)
 
   return (
@@ -184,6 +193,13 @@ export function MobileOrders() {
                 surfaceBackground="var(--mobile-glass-surface-strong, var(--mobile-glass-surface))"
               />
 
+              {selectedBatchOrders.length ? <div className="mx-3 my-2 flex items-center justify-between gap-2 rounded-lg px-3 py-2" style={{ background: 'var(--surface-soft)' }}><span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>已选择 {selectedBatchOrders.length} 单</span><button type="button" onClick={() => setBatchOpen(value => !value)} className="btn-primary px-3 py-1.5 text-[11px]">{batchOpen ? '收起' : '批量操作'}</button></div> : null}
+              {batchOpen ? <div className="mx-3 mb-2"><BatchOrderActions orders={selectedBatchOrders} onClose={() => setBatchOpen(false)} onComplete={async succeeded => {
+                const completedKeys = new Set(succeeded.map(order => `${order._uid}:${order.bizOrderId || order.orderId}`))
+                setSelectedOrders(current => Object.fromEntries(Object.entries(current).filter(([key, selected]) => selected && !completedKeys.has(key))))
+                await Promise.all([...new Set(succeeded.map(order => order._uid))].map(uid => syncOne(uid)))
+              }} /></div> : null}
+
               <div className="min-h-0 flex-1 overflow-hidden">
                 <PullToRefresh onRefresh={handleRefresh}>
                   {loading && !allOrders.length ? (
@@ -217,6 +233,8 @@ export function MobileOrders() {
                           syncing={!!syncingUids[order._uid]}
                           requestingRedFlower={!!requestingRedFlowerIds?.[`${order._uid}:${order.bizOrderId || order.orderId}`]}
                           remindingReceipt={!!remindingReceiptIds?.[`${order._uid}:${order.bizOrderId || order.orderId}`]}
+                          selected={selectedOrderKeys.includes(`${order._uid}:${order.bizOrderId || order.orderId}`)}
+                          onToggleOrder={toggleBatchOrder}
                         />
                       ))}
                     </div>

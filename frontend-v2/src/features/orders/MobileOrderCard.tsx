@@ -44,7 +44,7 @@ function formatRowTime(raw) {
 }
 
 // 移动端订单卡：商品主体优先扫读；第二行左侧昵称、右侧操作保持同一行。
-export function MobileOrderCard({ order, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncing, requestingRedFlower, remindingReceipt }) {
+export function MobileOrderCard({ order, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncing, requestingRedFlower, remindingReceipt, selected, onToggleOrder }) {
   const stage = kanbanStatusForOrder(order)
   const meta = KANBAN_META[stage] || KANBAN_META.unknown
   const overdueHours = getOverdueHours(order)
@@ -79,6 +79,7 @@ export function MobileOrderCard({ order, onShip, onAdjustPrice, onClose, onDelet
               {timeLabel}
             </div>
           ) : null}
+          {(isWaitSend(order) || stage === 'sent') ? <input type="checkbox" aria-label={`选择订单 ${orderId}`} checked={!!selected} onChange={() => onToggleOrder?.(order)} className="h-4 w-4 accent-[var(--primary)]" /> : null}
         </div>
       ) : null}
 

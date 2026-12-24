@@ -49,7 +49,7 @@ export function filterOrdersForList(orders, statusFilter, searchQuery) {
   })
 }
 
-export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncingUids, requestingRedFlowerIds = {}, remindingReceiptIds = {} }) {
+export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncingUids, requestingRedFlowerIds = {}, remindingReceiptIds = {}, selectedOrderKeys = [], onToggleOrder }) {
   if (!orders.length) {
     return (
       <div className="surface-card rounded-[14px] py-14 text-center text-[13px]" style={{ color: 'var(--text-secondary)' }}>
@@ -107,6 +107,8 @@ export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, on
                 syncing={!!syncingUids[o._uid]}
                 requestingRedFlower={!!requestingRedFlowerIds[`${o._uid}:${o.bizOrderId || o.orderId}`]}
                 remindingReceipt={!!remindingReceiptIds[`${o._uid}:${o.bizOrderId || o.orderId}`]}
+                selected={selectedOrderKeys.includes(`${o._uid}:${o.bizOrderId || o.orderId}`)}
+                onToggleOrder={onToggleOrder}
               />
             ))}
           </div>
@@ -116,7 +118,7 @@ export function OrderList({ orders, onShip, onAdjustPrice, onClose, onDelete, on
   )
 }
 
-function OrderRow({ o, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncing, requestingRedFlower, remindingReceipt }) {
+function OrderRow({ o, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlower, onRemindReceipt, onSync, syncing, requestingRedFlower, remindingReceipt, selected, onToggleOrder }) {
   const maskedAccountNick = useSensitiveText('account', o._nick || '订单')
   const accountAvatarInitial = useSensitiveAvatarInitial(o._nick || '?')
   const kStatus = kanbanStatusForOrder(o)
@@ -149,6 +151,7 @@ function OrderRow({ o, onShip, onAdjustPrice, onClose, onDelete, onRequestRedFlo
       style={{ borderColor: 'var(--control-border)', background: 'var(--surface-card-strong)' }}
     >
       <div data-testid="order-card-thumb" className="relative h-12 w-12 shrink-0">
+        {(isWaitSend(o) || kanbanStatusForOrder(o) === 'sent') ? <input type="checkbox" aria-label={`选择订单 ${o.bizOrderId || o.orderId || ''}`} checked={selected} onChange={() => onToggleOrder?.(o)} className="absolute -left-1 -top-1 z-10 h-3.5 w-3.5 accent-[var(--primary)]" /> : null}
         <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-[8px]" style={{ background: 'var(--surface-sunken)' }}>
           {o.picUrl || o.itemPicUrl || o.itemPic ? (
             <img src={o.picUrl || o.itemPicUrl || o.itemPic} alt="" className="h-full w-full object-cover" />

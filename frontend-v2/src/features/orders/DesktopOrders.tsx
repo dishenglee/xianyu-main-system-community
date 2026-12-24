@@ -14,6 +14,7 @@ import { OrderList, filterOrdersForList } from './OrderList'
 import { ShippingModal } from './ShippingModal'
 import { useOrdersPageState } from './hooks/useOrdersPageState'
 import { SensitiveValue, SensitiveVisibilityToggle } from '../../components/SensitiveValue'
+import { BatchOrderActions } from './BatchOrderActions'
 
 export function DesktopOrders() {
   const state = useOrdersPageState()
@@ -51,6 +52,13 @@ export function DesktopOrders() {
   const [accountSelection, setAccountSelection] = useState({ accountKey: '', uids: [] })
   const [statusFilter, setStatusFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
+  const [selectedOrders, setSelectedOrders] = useState({})
+  const [batchOpen, setBatchOpen] = useState(false)
+  const selectedOrderKeys = Object.keys(selectedOrders).filter(key => selectedOrders[key])
+  const toggleBatchOrder = order => setSelectedOrders(current => {
+    const key = `${order._uid}:${order.bizOrderId || order.orderId}`
+    return { ...current, [key]: !current[key] }
+  })
 
   const accountKey = accountStats.map((account) => account.uid).sort().join('|')
   const selectedAccountUids = accountSelection.accountKey === accountKey
@@ -60,6 +68,7 @@ export function DesktopOrders() {
   const boardOrders = selectedAccountUids.length
     ? allOrders.filter((order) => selectedAccountUidSet.has(order._uid))
     : allOrders
+  const selectedBatchOrders = boardOrders.filter(order => selectedOrderKeys.includes(`${order._uid}:${order.bizOrderId || order.orderId}`))
   const pendingOrders = boardOrders.filter((order) => kanbanStatusForOrder(order) === 'pending')
   const tosendOrders = boardOrders.filter((order) => kanbanStatusForOrder(order) === 'tosend')
   const sentOrders = boardOrders.filter((order) => kanbanStatusForOrder(order) === 'sent')
@@ -154,6 +163,12 @@ export function DesktopOrders() {
               ) : null}
             </div>
 
+            {selectedBatchOrders.length ? <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2" style={{ background: 'var(--surface-soft)' }}><span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>已选择 {selectedBatchOrders.length} 单（操作会按待发货 / 待收货状态筛选）</span><button type="button" onClick={() => setBatchOpen(value => !value)} className="btn-primary px-3 py-1.5 text-[11px]">{batchOpen ? '收起批量操作' : '批量操作'}</button></div> : null}
+            {batchOpen ? <div className="mb-3"><BatchOrderActions orders={selectedBatchOrders} onClose={() => setBatchOpen(false)} onComplete={async succeeded => {
+              const completedKeys = new Set(succeeded.map(order => `${order._uid}:${order.bizOrderId || order.orderId}`))
+              setSelectedOrders(current => Object.fromEntries(Object.entries(current).filter(([key, selected]) => selected && !completedKeys.has(key))))
+              await Promise.all([...new Set(succeeded.map(order => order._uid))].map(uid => syncOne(uid)))
+            }} /></div> : null}
             <OrderList
               orders={filterOrdersForList(boardOrders, statusFilter, searchQuery)}
               onShip={(uid, order) => setShipModal({ uid, order })}
@@ -166,6 +181,8 @@ export function DesktopOrders() {
               syncingUids={syncingUids}
               requestingRedFlowerIds={requestingRedFlowerIds}
               remindingReceiptIds={remindingReceiptIds}
+              selectedOrderKeys={selectedOrderKeys}
+              onToggleOrder={toggleBatchOrder}
             />
           </div>
         )}
